@@ -1,0 +1,99 @@
+# Lista maestra, Hoy y Calendario en TrackMaster
+
+El objetivo es planificar en PC y ejecutar y ajustar en Android. El calendario propio administra los horarios desde el comienzo. Google Calendar puede conservar compromisos externos mientras se decide si se necesita consultar su disponibilidad.
+
+## Primer incremento en el código local
+
+En Android se entra por Tasks → Agenda. En la web se entra por Agenda. Las dos vistas requieren una cuenta propietaria y un primer envío completo. El 16 de diciembre de 2026 se publicaron solo las reglas de Firestore. La web actualizada se usa con el lanzador local.
+
+Prueba real en Samsung A33 y Brave, 16 de diciembre de 2026. Se creó TM-Sync-1612-PC en Agenda y se completó en el móvil. Se creó TM-Sync-1612-A en el móvil y se completó en el PC. Las dos aparecieron en Completadas en PC y salieron de Pendientes en Android. El primer envío había finalizado. El contador puede volver a crecer cuando hay una sesión de Focus en curso.
+
+La agenda referencia las tareas y pasos de Android. El PC permite elegirlos para un día y administra compromisos y bloques en la semana. Desde Lista maestra se pueden enviar solicitudes de creación, adición de pasos, cierre y reapertura. Android muestra la agenda de un día con accesos para completar, reabrir y abrir Focus. El botón Focus abre el temporizador general. La asociación de sesiones con tareas sigue pendiente.
+
+El PC deja las solicitudes en `users/{uid}/plans/{dataset}/requests`. Al estar en primer plano, Android revisa las solicitudes aproximadamente cada 30 segundos después de sincronizar. Una transacción local guarda cada cambio junto con el comprobante de la operación. Si se interrumpe el envío de la confirmación, el teléfono puede repetirla sin duplicar la tarea. Si la tarea cambió de versión o hay una edición local pendiente, se comunica un conflicto para que el usuario revise la versión reciente. La tarea aparece en el PC cuando Android publica el registro. La cola de solicitudes y los reportes de progreso también dependen de la disponibilidad de Firebase.
+
+Las elecciones y las reservas se guardan en `users/{uid}/plans/{dataset}/entries`. Cada elección tiene una clave por día y actividad. Las reservas tienen claves independientes. Una transacción comprueba la revisión antes de editar o borrar. Hace falta conexión para guardar. La lista heredada admite añadir y marcar pasos. Se usa su posición dentro de la tarea para identificarlos mientras se migra a identificadores estables. Antes de permitir reordenarlos o eliminarlos individualmente, hay que migrar también sus referencias. Una restauración que cambie el conjunto de datos aísla la agenda anterior y requiere un proceso de recuperación de esos vínculos.
+
+La disponibilidad web parte de una jornada editable de 08:00 a 18:00, por sesión, y descuenta la unión de los bloques del día. Los horarios son locales, con el supuesto de que ambos dispositivos comparten zona horaria. La semana permite alternar entre vista compacta y por horas. Al arrastrar un bloque se abre la edición con intervalos de 15 minutos. Se comprueban los cruces de la semana visible y se guarda solo al confirmar. Quedan pendientes las series recurrentes y el manejo de zonas distintas.
+
+## Qué se puede aprovechar
+
+| Módulo | Android | PC y datos compartidos | Siguiente paso |
+| --- | --- | --- | --- |
+| Tasks | Captura, fecha y hora opcional, pasos, filtros y archivo | Consulta de la copia sincronizada y solicitudes desde Agenda en la nueva versión | Dar a cada paso un identificador permanente y permitir editar la ficha completa |
+| Inicio | Resumen y revisión de ayer. Se retiró el panel Today's Plan | Agenda usa los registros de planificación compartidos. El resumen de Inicio es una vista | Mostrar la siguiente reserva y el tiempo libre sin repetir la lista del día |
+| Habits | Metas variables, eventos en fechas concretas y registro de avances | Consulta de hábitos y registros sincronizados | Calcular en PC lo que falta con las mismas reglas de Android |
+| Focus | Temporizador y vínculo con hábitos | Consulta de sesiones sincronizadas | Iniciar y continuar desde cualquiera de los dos equipos con una sola sesión activa |
+| Objetivos y planes | Jerarquías y periodos con progreso basado en actividades | No se encontró la colección de objetivos en la sincronización compartida | Sincronizar objetivos y relaciones antes de construir el editor web |
+
+La existencia de una colección sincronizable no demuestra que la cuenta haya terminado de subir sus datos. Para validar el circuito real se necesita comprobar el último reporte, completar el envío y verificar el mismo identificador en los dos equipos.
+
+## Ejemplo de un día
+
+1. En el móvil, guardar Presentación con entrega el viernes y pasos Guion, Diapositivas y Ensayo. Capturar Lección 3 con los pasos Ver vídeo y Resolver ejercicios.
+2. Desde el PC, elegir Guion (35 min) y Ver vídeo (25 min). Añadir una cita de 11:00 a 12:00 y reservar 09:00–09:35 y 14:00–14:25 para los dos pasos. Si quedan 15 min de lectura, la carga prevista de actividades es de 75 min. Los bloques ya cubren 60 de esos minutos.
+3. En Android, abrir Focus durante 25 min para el guion. Si faltan 10 min, dejar el paso abierto y elegirlo para mañana con esa estimación. Completar Ver vídeo sin cerrar la lección. La entrega sigue siendo el viernes.
+4. Al consultar la disponibilidad, revisar también los compromisos externos de Google. Hasta integrar la consulta, los huecos de TrackMaster solo descuentan su calendario propio.
+
+## Paridad por etapas
+
+| Etapa | Resultado verificable |
+| --- | --- |
+| Agenda y calendario | Elegir una microtarea existente desde el PC, reservarle dos bloques y mover uno en Android sin cambiar la entrega. |
+| Lista maestra editable | Crear y dividir tareas en ambos equipos, editar área, prioridad, esfuerzo y fecha, completar y archivar. Verificar reintentos y conflictos con el teléfono desconectado. |
+| Hábitos, Focus y objetivos | Compartir metas dinámicas, excepciones, historial y orden. Asociar una sesión a una actividad y evitar dos temporizadores simultáneos. Medir objetivos con el mismo criterio en ambos equipos. |
+| Diario, ánimo, estadísticas y finanzas | Editar plantillas y entradas, vincular hábitos una sola vez, consultar informes y gestionar movimientos, presupuestos y planes con validaciones compartidas. |
+| Archivos, ajustes y respaldos | Decidir qué adjuntos transferir, comprobar restauraciones y definir equivalentes de escritorio para alarmas, notificaciones y accesos rápidos. |
+
+## Datos y reglas
+
+| Registro | Datos principales |
+| --- | --- |
+| Actividad | Identificador global estable, título, proyecto o actividad superior, área, entrega opcional, prioridad, esfuerzo en minutos y estado. |
+| Selección diaria | Fecha local, identificador de actividad y orden. Una actividad aparece una vez por fecha. Conserva el historial del plan. |
+| Reserva | Identificador, actividad, inicio, fin y zona horaria. Una actividad admite varias reservas. |
+| Compromiso | Título, inicio, fin, zona horaria y calendario personal. Puede existir sin actividad. |
+| Sesión de Focus | Identificador de actividad y tiempo efectivo. La finalización de la sesión registra tiempo y deja disponible la acción de completar. |
+
+Mover o eliminar una reserva solo afecta el horario. Si pasa a otro día, ofrecer mover también la selección. Cambiar la entrega no cambia la reserva. Completar conserva la historia y ofrece liberar las reservas futuras. Calcular la disponibilidad en la jornada elegida por el usuario, descontando la unión de los intervalos ocupados. Mostrar el esfuerzo sin reservar y el tiempo pendiente de hábitos por separado para evitar contar dos veces un bloque.
+
+## Paso de los datos actuales
+
+- Reutilizar Tasks y sus títulos, fechas, horas, estado y pasos. Mantener fecha y hora existentes durante la migración sin crear reservas ni asignar automáticamente a Hoy. Tratar la fecha existente como entrega al presentar la nueva separación.
+- Dar un identificador global estable a las tareas y pasos al migrarlos. Conservar un vínculo entre el identificador global y el ID local que usan objetivos existentes. Migrar los pasos una sola vez y mantener orden y cumplimiento.
+- Mantener Room disponible en Android sin conexión. Probar primero un canal de escritura autenticado y validado para planificación, independiente de la proyección de consulta y su clave privada. Limitar sus reglas a los documentos del propietario y los campos admitidos.
+- Enviar cambios con un identificador de operación y revisión de origen. Repetir sin duplicar. Si cambia el mismo campo desde dos pantallas, conservar la edición pendiente y ofrecer resolver el conflicto. Probar una restauración sin que la copia de consulta anterior sobrescriba el plan.
+
+## Pruebas de aceptación del sistema completo
+
+1. Crear, editar y completar una microtarea en web y Android. Verificar convergencia, operación repetida, edición simultánea, desconexión y restauración. Mantener acceso a las tareas actuales durante la migración.
+2. Construir la tabla de Lista maestra y la pantalla Hoy. Seleccionar explícitamente, ordenar, ver carga, y decidir qué hacer con pendientes al cierre. Mostrar hábitos en una sección separada, aplicando la meta vigente y las excepciones.
+3. Crear y editar citas puntuales y reservas en la cuadrícula semanal de PC y la vista diaria de Android. Abrir Focus desde la microtarea. Validar el flujo completo en ambos dispositivos.
+4. Evaluar series recurrentes, calendarios externos de consulta y edición de objetivos en PC cuando se use la versión inicial.
+
+## Primera prueba de uso
+
+### Presentación, curso y cita
+
+1. En el celular, capturar «Presentación del viernes» y añadir los pasos «Esquema», «Diapositivas» y «Ensayo». Marcar el viernes como fecha de entrega. Crear «Lección 4» como otra tarea. Esperar a que el PC reciba ambas.
+2. En Agenda del PC, elegir «Esquema» para el martes con 35 minutos y «Lección 4» con 25. El total elegido es 60 minutos. Si siguen pendientes 15 minutos de lectura, reservar capacidad para 75 minutos de trabajo personal. El cálculo del PC incluye en esta etapa solo la selección de tareas.
+3. En el calendario propio, crear una cita de 11:00 a 12:00, reservar el esquema de 09:00 a 09:35 y la lección de 14:00 a 14:25. Comprobar que cambiar la cita deja intacta la entrega. El indicador de huecos solo conoce los compromisos cargados en TrackMaster.
+4. En el celular abrir Focus desde Agenda. Tras 25 minutos de trabajo en el esquema, conservarlo pendiente si falta una parte. Ajustar la estimación restante a 10 minutos. Al cerrar el día, elegirlo para mañana o dejarlo en la lista. La reserva anterior conserva el horario previsto.
+
+### Decisión sobre Google Calendar
+
+| Modalidad | Dónde editar | Beneficio y esfuerzo |
+| --- | --- | --- |
+| En paralelo | Google para compromisos externos y TrackMaster para la planificación personal. | Permite empezar de inmediato. Hay que comprobar manualmente los cruces con compromisos externos. |
+| Consulta | Google para reuniones externas. Mostrar en TrackMaster la disponibilidad o las citas y abrir su enlace. | Esfuerzo medio. Permite calcular huecos con calendarios compartidos. |
+| Reservas vinculadas | TrackMaster para tareas, Google y TrackMaster para la hora de las reservas vinculadas. | Esfuerzo alto. Requiere autorización, identificadores de calendario y evento, resolución de conflictos y actualización incremental. |
+
+Al mover en Google una reserva vinculada, cambiar su horario y ofrecer mover la selección si cambia de día. Al borrarla, liberar el tiempo. Al completar la microtarea, ofrecer liberar las reservas futuras. Al reprogramar la entrega, mostrar los bloques afectados y permitir conservarlos o moverlos.
+
+### Criterios para las siguientes etapas
+
+En PC, la tabla muestra actividad, área, proyecto, fecha de entrega, prioridad y esfuerzo. Las filas de proyecto se expanden para mostrar sus microtareas. Los filtros de horizonte son Esta semana, Este mes, Más adelante y Sin fecha. La prioridad es manual y la urgencia se calcula a partir de la fecha de entrega.
+
+En Android, crear una microtarea desde Tasks y elegirla para Hoy debe ser posible en pocos pasos. En PC, confirmar que aparece con el orden elegido. Reservarla desde la vista semanal y comprobar que el bloque aparece en el día del móvil. Cambiar la hora en Android, registrar una sesión parcial y confirmar en PC que se conservan la entrega y el estado pendiente. Completar después y verificar que el bloque pasado sigue disponible en el historial.
+
+El progreso de la sincronización actual se reporta por separado de la publicación de los datos. La fecha del último reporte indica la antigüedad del contador, especialmente cuando Android está cerrado o Firebase no recibe los envíos.

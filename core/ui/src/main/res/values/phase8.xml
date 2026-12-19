@@ -137,4 +137,9 @@
     <string name="p8_focus_alarm_selected">Selected audio</string>
     <string name="p8_focus_alarm_fallback">The selected audio is unavailable. A default sound was used.</string>
     <string name="p8_focus_alarm_preview_error">Could not preview this sound.</string>
+    <string name="focus_habits_pending_time">Pending timed</string>
+    <string name="focus_habits_completed">Completed today</string>
+    <string name="focus_habits_all">All habits</string>
+    <string name="focus_habits_empty">No habits in this list.</string>
+    <string name="focus_habit_already_completed">This habit is already complete today. You can still start a session.</string>
 </resources>

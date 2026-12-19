@@ -43,6 +43,61 @@ service cloud.firestore {
         && request.resource.data.lastCompletedAt == request.time;
       allow delete: if false;
     }
+    match /users/{uid}/plans/{dataset}/requests/{operation} {
+      function activeOwner() {
+        return isOwner(uid) && get(/databases/$(database)/documents/users/$(uid)/meta/sync).data.datasetId == dataset;
+      }
+      function validRequest() {
+        let p = request.resource.data;
+        return p.keys().hasOnly(['action','title','activity','revision','status','created'])
+          && p.status == 'queued' && p.created == request.time
+          && p.title is string && p.title.size() <= (p.action == 'edit' ? 1000 : 250) && p.activity is string
+          && p.activity.size() <= 80 && p.revision is int
+          && ((p.action == 'create' && p.activity == '' && p.revision == 0 && p.title.size() > 0)
+            || (p.action == 'step' && p.activity.matches('[0-9]+') && p.revision > 0 && p.title.size() > 0)
+            || (p.action == 'edit' && p.activity.matches('[0-9]+') && p.revision > 0 && p.title.size() > 0)
+            || (p.action in ['complete','reopen'] && p.activity.matches('[0-9]+(_[0-9]+)?') && p.revision > 0 && p.title == ''));
+      }
+      allow read: if activeOwner();
+      allow create: if activeOwner() && validRequest();
+      allow update: if activeOwner() && resource.data.status == 'queued'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','writeToken'])
+        && request.resource.data.status in ['applied','conflict']
+        && proofValid(uid, request.resource.data.writeToken);
+    }
+    match /users/{uid}/plans/{dataset}/entries/{entry} {
+      function validPlan() {
+        let p = request.resource.data;
+        return p.keys().hasOnly(['day','activity','title','start','minutes','revision','kind'])
+          && p.day is string && p.day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && p.activity is string && p.activity.size() <= 80
+          && p.title is string && p.title.size() <= 250
+          && p.minutes is int && p.minutes >= 1 && p.minutes <= 1440
+          && p.start is int && p.revision is int
+          && ((p.kind == 'choice' && p.start == -1 && entry == p.day + '_' + p.activity)
+            || (p.kind == 'block' && p.start >= 0 && p.start + p.minutes <= 1440))
+          && ((p.activity.matches('[0-9]+(_[0-9]+)?') && p.title == '')
+            || (p.kind == 'block' && p.activity == '' && p.title.size() > 0));
+      }
+      function currentPlan() {
+        return isOwner(uid) && get(/databases/$(database)/documents/users/$(uid)/meta/sync).data.datasetId == dataset;
+      }
+      allow read: if currentPlan();
+      allow create: if currentPlan() && validPlan() && request.resource.data.revision == 1;
+      allow update: if currentPlan() && validPlan()
+        && request.resource.data.revision == resource.data.revision + 1
+        && request.resource.data.kind == resource.data.kind
+        && request.resource.data.activity == resource.data.activity;
+      allow delete: if currentPlan();
+    }
+    match /users/{uid}/meta/progress {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) && proofValid(uid, request.resource.data.writeToken)
+        && request.resource.data.keys().hasOnly(['pending','phase','updatedAt','writeToken'])
+        && request.resource.data.pending is int && request.resource.data.pending >= 0
+        && request.resource.data.phase in ['uploading','publishing','complete','quota','denied','unavailable','retrying']
+        && request.resource.data.updatedAt == request.time;
+    }
     match /users/{uid}/datasets/{dataset}/{kind}/{record} {
       allow read: if (isOwner(uid) && supported(kind)) || (isAgent(uid) && agentReadable(kind));
       allow create, update: if isOwner(uid) && supported(kind)

@@ -20,6 +20,54 @@ class CloudSyncStoreTest {
         store = CloudSyncStore(room)
     }
     @After fun close() { room.close() }
+    @Test fun timerTicksShareOnePageAndTasksAndFinalizationBypassDelay() {
+        val db = room.openHelper.writableDatabase
+        db.execSQL("INSERT INTO focus_sessions(id,category,plannedMinutes,actualSeconds,completed) VALUES(1,'WORK',25,0,0)")
+        repeat(30) { db.execSQL("UPDATE focus_sessions SET actualSeconds=actualSeconds+1") }
+        assertTrue(store.onlyTimerUpdates())
+        val ticks = store.uploadPage()
+        assertEquals(31, ticks.size)
+        insertTask()
+        assertFalse(store.onlyTimerUpdates())
+        store.acknowledge(ticks)
+        assertEquals("tasks", store.pending().single().kind)
+        store.acknowledge(store.pending())
+        db.execSQL("UPDATE focus_sessions SET completed=1")
+        assertFalse(store.onlyTimerUpdates())
+        db.execSQL("DELETE FROM focus_sessions")
+        assertFalse(store.onlyTimerUpdates())
+    }
+    @Test fun plannerRequestsAreIdempotentAndRespectNewerLocalEdits() {
+        repeat(2) { assertEquals("applied", store.applyTaskRequest("create", "create", "", "Proyecto", 0)) }
+        val created = store.pending().single()
+        val id = store.payload(created)!!["id"].toString()
+        store.acknowledge(listOf(created))
+        assertEquals("applied", store.applyTaskRequest("step", "step", id, "Esquema", created.sequence))
+        assertEquals("conflict", store.applyTaskRequest("stale", "complete", id, "", created.sequence))
+        val added = store.pending().single()
+        store.acknowledge(listOf(added))
+        assertEquals("applied", store.applyTaskRequest("done", "complete", "${id}_0", "", added.sequence))
+        val result = store.payload(store.pending().single())!!
+        assertEquals("Esquema\u001ftrue", result["subtasksJson"])
+        assertEquals("0", result["completed"])
+    }
+    @Test fun plannerEditPreservesStepsAndUpdatesMetadata() {
+        insertTask()
+        val row = store.pending().single()
+        store.acknowledge(listOf(row))
+        val id = "9007199254740993"
+        val db = room.openHelper.writableDatabase
+        db.execSQL("UPDATE tasks SET subtasksJson='Manual' || char(31) || 'false' WHERE id=$id")
+        val updated = store.pending().single()
+        store.acknowledge(listOf(updated))
+        val details = """{"title":"Presentación","priority":"Alta","project":"Clase","area":"Estudio","due":"2026-12-22","estimate":40}"""
+        assertEquals("conflict",store.applyTaskRequest("stale","edit",id,details,row.sequence))
+        assertEquals("applied",store.applyTaskRequest("edit","edit",id,details,updated.sequence))
+        val result = store.payload(store.pending().single())!!
+        assertEquals("40",result["estimatedMinutes"])
+        assertEquals("2026-12-22",result["plannedDate"])
+        assertEquals("Manual\u001ffalse",result["subtasksJson"])
+    }
     private fun insertTask() { room.openHelper.writableDatabase.execSQL("INSERT INTO tasks (id,title,completed,createdAtEpoch,subtasksJson) VALUES (9007199254740993,'Original',0,1780000000000,'')") }
     @Test fun acknowledgementNeverDropsEditsArrivingDuringUpload() {
         insertTask(); val upload = store.pending()

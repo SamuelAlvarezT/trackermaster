@@ -104,11 +104,28 @@ class FocusProgressRepository @Inject constructor(private val db: TrackermasterD
                 val changed=base.copy(durationMs=duration)
                 val type=base.progressTypeAtLog ?: version.progressType
                 val timed=type==ProgressType.TIMER || type==ProgressType.STOPWATCH
-                val autoComplete=(timed && HabitProgressRules.progress(changed.copy(completed=false),version)>=1.0) ||
+                val autoComplete=(timed && next in listOf(FocusRunStatus.COMPLETED, FocusRunStatus.STOPPED) &&
+                    HabitProgressRules.progress(changed.copy(completed=false, completionSource=null),version)>=1.0) ||
                     (type==ProgressType.CHECKBOX && next==FocusRunStatus.COMPLETED && day==clock.today())
                 val log=changed.copy(value=changed.value.coerceAtLeast(0),completed=base.completed || autoComplete,
                     completionSource=if (base.completed && !(base.completionSource=="journal" && autoComplete)) base.completionSource else "focus")
                 if (existing==null) db.habitLogDao().insert(log.toEntity()) else db.habitLogDao().update(log.toEntity())
+            }
+        }
+        // A paused session can finish with no new delta, and a session can span midnight.
+        // Finalize all days it contributed to only when the session actually ends.
+        if (habit != null && next in listOf(FocusRunStatus.COMPLETED, FocusRunStatus.STOPPED)) {
+            val history = dao.history(habit.id).map { it.toDomain() }
+            for (contribution in dao.contributionsForSession(value.sessionId)) {
+                if (contribution.durationMs <= 0L) continue
+                val day = java.time.LocalDate.ofEpochDay(contribution.dateEpochDay)
+                val existing = db.habitLogDao().getForDate(habit.id, day.toEpochMilli())?.toDomain() ?: continue
+                val version = HabitProgressRules.versionOn(habit, day, history)
+                val type = existing.progressTypeAtLog ?: version.progressType
+                if (!existing.completed && type in listOf(ProgressType.TIMER, ProgressType.STOPWATCH) &&
+                    HabitProgressRules.progress(existing.copy(completionSource = null), version) >= 1.0) {
+                    db.habitLogDao().update(existing.copy(completed = true, completionSource = "focus").toEntity())
+                }
             }
         }
         val saved=value.copy(effectiveMs=total,status=next.name,lastElapsedMs=now,lastWallMs=wall,bootCount=clock.bootCount())

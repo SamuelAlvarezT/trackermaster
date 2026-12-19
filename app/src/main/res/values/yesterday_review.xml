@@ -1,0 +1,7 @@
+<resources>
+    <string name="yesterday_review_title">Yesterday’s review</string>
+    <plurals name="yesterday_review_count">
+        <item quantity="one">%d habit not recorded</item>
+        <item quantity="other">%d habits not recorded</item>
+    </plurals>
+</resources>

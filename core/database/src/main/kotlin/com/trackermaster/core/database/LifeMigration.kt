@@ -14,7 +14,8 @@ data class LifeReviewEntity(@PrimaryKey val id: String,val period: String,val st
 @Entity(tableName="journal_versions",indices=[Index("entryId")])
 data class JournalVersionEntity(@PrimaryKey(autoGenerate=true) val id: Long=0,val entryId: Long,val savedAt: Long,val payload: String)
 @Entity(tableName="journal_contributions")
-data class JournalContributionEntity(@PrimaryKey val entryId: Long,val habitId: Long,val day: Long,val count: Int,val durationMs: Long)
+data class JournalContributionEntity(@PrimaryKey val entryId: Long,val habitId: Long,val day: Long,val count: Int,val durationMs: Long,
+    @ColumnInfo(defaultValue = "0") val markComplete: Boolean = false)
 
 object LifeMigration {
     val MIGRATION_13_14=object: Migration(13,14) {

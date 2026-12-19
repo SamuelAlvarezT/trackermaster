@@ -17,8 +17,12 @@ android {
     compileSdk = 35
     defaultConfig {
         minSdk = 26
+    }
+    buildTypes {
+        // The personal Firebase writer must never ship in the public bundle.
         listOf("api_key", "application_id", "project_id", "web_client_id", "owner_uid", "writer_key").forEach { key ->
-            resValue("string", "cloud_$key", cloudProperties.getProperty(key, ""))
+            getByName("debug").resValue("string", "cloud_$key", cloudProperties.getProperty(key, ""))
+            getByName("release").resValue("string", "cloud_$key", "")
         }
     }
     compileOptions {

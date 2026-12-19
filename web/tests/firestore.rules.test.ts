@@ -33,6 +33,58 @@ beforeEach(async () => {
 afterAll(async () => { await env?.cleanup(); });
 
 describe('owner read access and Android-only writer capability', () => {
+  it('shares the active planner, isolates owners and rejects stale changes and invalid times', async () => {
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), `users/${owner}/meta/sync`), { datasetId: 'current' });
+    });
+    const db = env.authenticatedContext(owner).firestore();
+    const base = `users/${owner}/plans/current/entries/`;
+    const choice = { day: '2026-12-15', kind: 'choice', activity: '7_1', title: '', minutes: 30, start: -1, revision: 1 };
+    const selected = doc(db, base + '2026-12-15_7_1');
+    await assertSucceeds(setDoc(selected, choice));
+    await assertFails(setDoc(doc(db, base + 'duplicate'), choice));
+    const block = doc(db, base + 'slot');
+    await assertSucceeds(setDoc(block, { ...choice, start: 540, kind: 'block' }));
+    await assertFails(updateDoc(block, { start: 1430, revision: 2 }));
+    await assertSucceeds(updateDoc(block, { start: 600, revision: 2 }));
+    await assertFails(updateDoc(block, { start: 500, revision: 2 }));
+    await assertFails(getDoc(doc(env.authenticatedContext('other').firestore(), base + 'slot')));
+    await assertFails(getDoc(doc(db, base.replace('current', 'old') + 'slot')));
+    await assertSucceeds(setDoc(doc(db, base + 'appointment'), { ...choice, kind: 'block', activity: '', title: 'Cita', start: 700 }));
+    const result = await getDoc(selected);
+    if (result.data()?.start !== -1) throw Error('Moving a block changed the choice');
+    const request = doc(db, base.replace('/entries/', '/requests/') + 'capture');
+    await assertSucceeds(setDoc(request, {
+      action: 'create', title: 'Presentación', activity: '', revision: 0, status: 'queued', created: serverTimestamp(),
+    }));
+    const edit = {action:'edit', title:'{"title":"Presentación","priority":"Alta","estimate":30}', activity:'42',
+      revision:1, status:'queued', created: serverTimestamp()};
+    const editPath = base.replace('/entries/', '/requests/');
+    await assertSucceeds(setDoc(doc(db,editPath+'edit'),edit));
+    await assertFails(setDoc(doc(db,editPath+'no-revision'),{...edit,revision:0}));
+    await assertFails(setDoc(doc(db,editPath+'subtask-edit'),{...edit,activity:'42_0'}));
+    await assertFails(updateDoc(request, { status: 'applied', writeToken: 'missing' }));
+    const token = randomUUID();
+    const acknowledgement = writeBatch(db);
+    acknowledgement.set(doc(db, `users/${owner}/writerProof/${token}`), { key, at: serverTimestamp() });
+    acknowledgement.update(request, { status: 'applied', writeToken: token });
+    await assertSucceeds(acknowledgement.commit());
+  });
+  it('lets Android report its queue and only the owner read it', async () => {
+    const db = env.authenticatedContext(owner).firestore();
+    const progressPath = `users/${owner}/meta/progress`;
+    const progress = doc(db, progressPath);
+    const data = { pending: 21932, phase: 'uploading', updatedAt: serverTimestamp() };
+    await assertFails(setDoc(progress, { ...data, writeToken: 'missing' }));
+
+    const token = randomUUID();
+    const batch = writeBatch(db);
+    batch.set(doc(db, `users/${owner}/writerProof/${token}`), { key, at: serverTimestamp() });
+    batch.set(progress, { ...data, writeToken: token });
+    await assertSucceeds(batch.commit());
+    await assertSucceeds(getDoc(progress));
+    await assertFails(getDoc(doc(env.authenticatedContext('someone-else').firestore(), progressPath)));
+  });
   it('accepts a full Android page within the batched rule access limits', async () => {
     const db = env.authenticatedContext(owner).firestore();
     const token = randomUUID();
@@ -40,6 +92,19 @@ describe('owner read access and Android-only writer capability', () => {
     batch.set(doc(db, `users/${owner}/writerProof/${token}`), { key, at: serverTimestamp() });
     for (let i = 0; i < 50; i++) {
       batch.set(doc(db, `users/${owner}/datasets/dataset/tasks/task-${i}`), { ...record(i + 1), writeToken: token });
+    }
+    await assertSucceeds(batch.commit());
+  });
+  it('accepts a page of 50 habit logs with one writer proof', async () => {
+    const db = env.authenticatedContext(owner).firestore();
+    const token = randomUUID();
+    const batch = writeBatch(db);
+    batch.set(doc(db, `users/${owner}/writerProof/${token}`), { key, at: serverTimestamp() });
+    for (let i = 0; i < 50; i++) {
+      batch.set(doc(db, `users/${owner}/datasets/dataset/habit_logs/log-${i}`), {
+        ...record(i + 1), kind: 'habit_logs', recordKey: String(i),
+        data: { habitId: '1', durationMs: '900000' }, writeToken: token,
+      });
     }
     await assertSucceeds(batch.commit());
   });

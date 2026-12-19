@@ -136,4 +136,9 @@
     <string name="p8_focus_alarm_selected">已选音频</string>
     <string name="p8_focus_alarm_fallback">所选音频不可用，已使用备用声音。</string>
     <string name="p8_focus_alarm_preview_error">无法试听此声音。</string>
+    <string name="focus_habits_pending_time">待完成的计时习惯</string>
+    <string name="focus_habits_completed">今日已完成</string>
+    <string name="focus_habits_all">所有习惯</string>
+    <string name="focus_habits_empty">此列表没有习惯。</string>
+    <string name="focus_habit_already_completed">此习惯今日已完成，你仍可开始专注。</string>
 </resources>

@@ -83,7 +83,7 @@ data class HabitStatistics(val due: Int, val equivalent: Double, val daily: Map<
 }
 data class TaskStatistics(val completed: Int, val pending: Int, val overdue: Int, val due: Int, val onTime: Int, val unknownCompletion: Int)
 object LifeCalculations {
-    fun habits(span: DateSpan,habits: List<Habit>,logs: List<HabitLog>,history: List<HabitScheduleVersion>): HabitStatistics {
+    fun habits(span: DateSpan,habits: List<Habit>,logs: List<HabitLog>,history: List<HabitScheduleVersion>,events: List<HabitEvent> = emptyList()): HabitStatistics {
         val indexed=logs.groupBy { it.habitId to it.date }.mapValues { it.value.maxBy { log -> log.id } }
         var due=0; var done=0.0
         val daily=linkedMapOf<LocalDate,Double>(); val difficulty=mutableListOf<Pair<Long,Double>>()
@@ -94,7 +94,9 @@ object LifeCalculations {
                 val v=HabitProgressRules.versionOn(habit,date,history)
                 if(HabitProgressRules.isDue(habit,date,v)) {
                     val p=HabitProgressRules.progress(indexed[habit.id to date],v)
-                    count++;sum+=p;daily[date]=(daily[date] ?: 0.0)+p
+                    if (p >= 1.0 || !HabitEventRules.excepted(events, habit, date, history)) {
+                        count++;sum+=p;daily[date]=(daily[date] ?: 0.0)+p
+                    }
                 }
                 date=date.plusDays(1)
             }

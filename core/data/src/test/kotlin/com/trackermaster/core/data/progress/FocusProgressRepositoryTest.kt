@@ -59,6 +59,31 @@ class FocusProgressRepositoryTest {
         assertEquals(1_800_000L,log(h)!!.durationMs)
         assertTrue(log(h)!!.completed)
     }
+    @Test fun undoManualCompletionRestoresPartialTimeAndProtectsNewProgress() = runTest {
+        val h = habit()
+        val habits = com.trackermaster.core.data.repository.HabitRepository(db.habitDao(),db.habitLogDao(),db.achievementDao(),db,clock)
+        repo.start(FocusCategoryType.WORK,30,h); clock.advance(900_000); repo.pause()
+        val before = log(h)!!
+        val domain = habits.getHabit(h)!!
+        val change = habits.completeDayWithUndo(domain, clock.today())!!
+        assertTrue(log(h)!!.completed)
+        assertTrue(habits.undoDayChange(change))
+        assertEquals(before, log(h))
+        val second = habits.completeDayWithUndo(domain, clock.today())!!
+        db.habitLogDao().update(log(h)!!.copy(durationMs = 960_000))
+        assertFalse(habits.undoDayChange(second))
+        assertEquals(960_000L,log(h)!!.durationMs)
+    }
+    @Test fun reachingDailyGoalMovesToCompleteOnlyWhenSessionFinishes() = runTest {
+        val h=db.habitDao().insert(HabitEntity(name="Test",progressType="TIMER",scheduleType="DAILY",colorArgb=0,
+            targetDurationMs=60_000,createdEpochDay=clock.today().toEpochDay(),creationDateKnown=true))
+        repo.start(FocusCategoryType.WORK,2,h)
+        clock.advance(60_000);repo.checkpoint()
+        assertFalse(log(h)!!.completed)
+        repo.pause();repo.stop()
+        assertTrue(log(h)!!.completed)
+        assertEquals(60_000L,log(h)!!.durationMs)
+    }
     @Test fun pauseExcludesTimeAndNewRepositoryRecoversWithoutDuplication()=runTest {
         val h=habit();repo.start(FocusCategoryType.WORK,30,h);clock.advance(120_005);repo.pause()
         clock.advance(900_000);repo=FocusProgressRepository(db,clock);repo.checkpoint()

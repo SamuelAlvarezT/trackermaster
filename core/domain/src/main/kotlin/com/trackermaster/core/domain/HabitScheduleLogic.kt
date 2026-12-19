@@ -7,6 +7,8 @@ import com.trackermaster.core.domain.model.StreakInfo
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import com.trackermaster.core.domain.habits.HabitProgressRules
+import com.trackermaster.core.domain.habits.HabitScheduleVersion
 
 object HabitScheduleLogic {
 
@@ -33,6 +35,7 @@ object HabitScheduleLogic {
     }
 
     fun isLogComplete(log: HabitLog): Boolean {
+        if (!log.completed && log.completionSource == "manual_uncomplete") return false
         if(log.completed) return true
         val type=log.progressTypeAtLog
         if(type==com.trackermaster.core.domain.model.ProgressType.COUNTER)
@@ -43,15 +46,21 @@ object HabitScheduleLogic {
             log.targetDurationMsAtLog?.let { it>0 && log.durationMs>=it }==true
     }
 
-    fun calculateStreak(habit: Habit, logs: List<HabitLog>, today: LocalDate = LocalDate.now()): StreakInfo {
+    fun calculateStreak(habit: Habit, logs: List<HabitLog>, today: LocalDate = LocalDate.now(), exemptDays: Set<LocalDate> = emptySet(),
+        history: List<HabitScheduleVersion> = emptyList()): StreakInfo {
         val completedDates = logs
             .filter { isLogComplete(it) }
             .map { it.date }
             .toSet()
-
+        val first = if (habit.creationDateKnown) minOf(LocalDate.ofEpochDay(habit.createdEpochDay), logs.minOfOrNull { it.date } ?: today)
+            else logs.minOfOrNull { it.date } ?: today
+        if (first > today) return StreakInfo(0, 0)
+        fun due(day: LocalDate): Boolean = HabitProgressRules.isDue(habit, day, HabitProgressRules.versionOn(habit, day, history))
         var current = 0
         var date = today
-        while (isDueOnDate(habit, date)) {
+        while (date >= first) {
+            if (!due(date)) { date = date.minusDays(1); continue }
+            if (date in exemptDays && date !in completedDates) { date = date.minusDays(1); continue }
             if (date in completedDates) {
                 current++
                 date = date.minusDays(1)
@@ -62,14 +71,15 @@ object HabitScheduleLogic {
 
         var best = 0
         var run = 0
-        val sorted = completedDates.sorted()
-        for (i in sorted.indices) {
-            if (i == 0) run = 1
-            else {
-                val diff = ChronoUnit.DAYS.between(sorted[i - 1], sorted[i])
-                run = if (diff == 1L) run + 1 else 1
+        date = first
+        while (date <= today) {
+            if (due(date)) {
+                when {
+                    date in completedDates -> { run++; best = maxOf(best, run) }
+                    date !in exemptDays -> run = 0
+                }
             }
-            best = maxOf(best, run)
+            date = date.plusDays(1)
         }
         best = maxOf(best, current)
         return StreakInfo(current, best)

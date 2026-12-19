@@ -1,7 +1,10 @@
 package com.trackermaster.feature.habits
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,7 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -28,6 +34,9 @@ import com.trackermaster.core.domain.model.Habit
 import com.trackermaster.core.domain.model.HabitLog
 import com.trackermaster.core.domain.model.ProgressType
 import com.trackermaster.core.domain.model.ScheduleType
+import com.trackermaster.core.domain.habits.HabitEvent
+import com.trackermaster.core.domain.habits.HabitEventRules
+import com.trackermaster.core.domain.habits.HabitScheduleVersion
 import com.trackermaster.feature.habits.R
 import java.time.LocalDate
 
@@ -162,14 +171,21 @@ fun AddDescriptionDialog(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun CalendarMonthGrid(
     yearMonth: java.time.YearMonth,
     habit: Habit,
     logs: List<HabitLog>,
     isDueOnDate: (LocalDate) -> Boolean,
-    onDayClick: (LocalDate) -> Unit
+    onDayClick: (LocalDate) -> Unit,
+    highlightPending: Boolean = false,
+    events: List<HabitEvent> = emptyList(),
+    history: List<HabitScheduleVersion> = emptyList(),
+    onShowEvents: (LocalDate) -> Unit = {},
+    onManageEvents: (LocalDate) -> Unit = {},
 ) {
     val today = LocalDate.now()
+    val byDate = remember(logs) { logs.groupBy { it.date }.mapValues { (_, rows) -> rows.maxBy { it.id } } }
     val daysInMonth = yearMonth.lengthOfMonth()
     val firstDayOfMonth = yearMonth.atDay(1)
     val firstDayOfWeek = firstDayOfMonth.dayOfWeek.value
@@ -209,14 +225,20 @@ fun CalendarMonthGrid(
                     if (dayNumber in 1..daysInMonth) {
                         val date = yearMonth.atDay(dayNumber)
                         val isToday = date == today
-                        val log = logs.find { it.date == date }
+                        val log = byDate[date]
                         val isDue = isDueOnDate(date)
+                        val dayEvents = HabitEventRules.visible(events, date)
+                        val exempt = HabitEventRules.excepted(dayEvents, habit, date, history)
+                        val blank = log == null || (!log.completed && log.value == 0 && log.durationMs == 0L && log.checklistState.values.none { it })
+                        val pending = isDue && date < today && blank && !exempt
+                        val blue = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF91B7FF) else Color(0xFF225AB0)
 
                         val (backgroundColor, textColor) = when {
-                            !isDue -> Color.LightGray.copy(alpha = 0.3f) to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            log?.completed == true -> Color.Green to Color.Black
+                            log?.let { com.trackermaster.core.domain.HabitScheduleLogic.isLogComplete(it) } == true -> Color.Green to Color.Black
                             log != null && log.value < 0 -> Color.Red to Color.White
                             log != null && (log.value > 0 || log.durationMs > 0 || log.checklistState.values.any { it }) -> Color(0xFFFF9800) to Color.Black
+                            !isDue -> Color.LightGray.copy(alpha = 0.3f) to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            exempt && blank -> blue to if (blue.luminance() > 0.5f) Color.Black else Color.White
                             isToday -> Color.Yellow to Color.Black
                             else -> Color.White to Color.Black
                         }
@@ -226,8 +248,11 @@ fun CalendarMonthGrid(
                                 .weight(1f)
                                 .aspectRatio(1f)
                                 .padding(2.dp)
+                                .then(if (highlightPending && pending) Modifier.border(3.dp, MaterialTheme.colorScheme.tertiary, CircleShape) else Modifier)
                                 .background(backgroundColor, CircleShape)
-                                .then(if (isDue) Modifier.clickable { onDayClick(date) } else Modifier),
+                                .semantics { contentDescription = "$date${if (exempt && blank) ", exceptuado por evento" else if (dayEvents.isNotEmpty()) ", con evento" else ""}" }
+                                .combinedClickable(onClick = { if (isDue || !blank) onDayClick(date) else if (dayEvents.isNotEmpty()) onShowEvents(date) },
+                                    onLongClick = { onManageEvents(date) }),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -235,6 +260,12 @@ fun CalendarMonthGrid(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = textColor
                             )
+                            if (dayEvents.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).size(24.dp)
+                                .semantics { contentDescription = "Eventos del día $date" }
+                                .clickable { onShowEvents(date) }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(10.dp).background(blue, CircleShape)
+                                    .border(1.dp, if (exempt && blank) textColor else MaterialTheme.colorScheme.background, CircleShape))
+                            }
                         }
                     } else {
                         Spacer(modifier = Modifier.weight(1f).aspectRatio(1f).padding(2.dp))
@@ -251,17 +282,31 @@ fun FullScreenCalendarDialog(
     logs: List<HabitLog>,
     isDueOnDate: (LocalDate) -> Boolean,
     onDismiss: () -> Unit,
-    onDayClick: (LocalDate) -> Unit
+    onDayClick: (LocalDate) -> Unit,
+    initialDate: LocalDate? = null,
+    events: List<HabitEvent> = emptyList(),
+    history: List<HabitScheduleVersion> = emptyList(),
+    onManageEvents: (LocalDate?) -> Unit = {},
+    pendingUndo: Boolean = false,
+    undoEnabled: Boolean = false,
+    onUndo: () -> Unit = {},
 ) {
     val currentMonth = remember { java.time.YearMonth.now() }
     var pendingDate by remember { mutableStateOf<LocalDate?>(null) }
+    var eventDate by remember { mutableStateOf<LocalDate?>(null) }
     val firstMonth = remember(habit.createdEpochDay, logs, currentMonth) {
         val creation = java.time.YearMonth.from(LocalDate.ofEpochDay(habit.createdEpochDay))
         val oldestLog = logs.minOfOrNull { it.date }?.let { java.time.YearMonth.from(it) }
         minOf(creation, oldestLog ?: creation, currentMonth)
     }
     val monthCount = java.time.temporal.ChronoUnit.MONTHS.between(firstMonth, currentMonth).toInt() + 1
-    val calendarState = remember(firstMonth, currentMonth) { LazyListState(firstVisibleItemIndex = monthCount - 1) }
+    val calendarState = remember(firstMonth, currentMonth, initialDate) {
+        val target = initialDate?.let { java.time.YearMonth.from(it) } ?: currentMonth
+        val index = java.time.temporal.ChronoUnit.MONTHS.between(firstMonth, target).toInt().coerceIn(0, monthCount - 1)
+        LazyListState(firstVisibleItemIndex = index)
+    }
+    var highlighting by remember(initialDate) { mutableStateOf(initialDate != null) }
+    LaunchedEffect(initialDate) { if (initialDate != null) { kotlinx.coroutines.delay(5_000); highlighting = false } }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -287,6 +332,13 @@ fun FullScreenCalendarDialog(
                         Icon(imageVector = Icons.Default.Close, contentDescription = "Close")
                     }
                 }
+                TextButton(onClick = { onManageEvents(null) }) { Text("Eventos") }
+                if (initialDate != null && history.none { it.habitId == habit.id && it.effectiveFrom <= initialDate })
+                    Text("En fechas sin historial de programación se muestra la programación actual como referencia.", style = MaterialTheme.typography.bodySmall)
+                if (pendingUndo) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.habit_just_completed), Modifier.weight(1f))
+                    TextButton(enabled = undoEnabled, onClick = onUndo) { Text(stringResource(R.string.habit_undo)) }
+                }
                 
                 Spacer(modifier = Modifier.height(16.dp))
                 
@@ -297,7 +349,8 @@ fun FullScreenCalendarDialog(
                 ) {
                     items(monthCount, key = { it }) { index ->
                         val month = firstMonth.plusMonths(index.toLong())
-                        CalendarMonthGrid(yearMonth = month, habit = habit, logs = logs, isDueOnDate = isDueOnDate, onDayClick = { date ->
+                        CalendarMonthGrid(yearMonth = month, habit = habit, logs = logs, isDueOnDate = isDueOnDate, highlightPending = highlighting,
+                            events = events, history = history, onShowEvents = { eventDate = it }, onManageEvents = { onManageEvents(it) }, onDayClick = { date ->
                             if (java.time.YearMonth.from(date) < currentMonth) pendingDate = date else onDayClick(date)
                         })
                     }
@@ -305,12 +358,18 @@ fun FullScreenCalendarDialog(
             }
         }
     }
+    eventDate?.let { date -> AlertDialog(onDismissRequest = { eventDate = null }, title = { Text("Eventos · $date") },
+        text = { Column { HabitEventRules.visible(events, date).forEach { event ->
+            Text("${event.name} · ${if (HabitEventRules.applies(event, habit, date, history)) "aplicado" else "no aplicado"}")
+        } } },
+        confirmButton = { TextButton(onClick = { eventDate = null; onManageEvents(date) }) { Text("Gestionar") } },
+        dismissButton = { TextButton(onClick = { eventDate = null }) { Text("Cerrar") } }) }
     pendingDate?.let { date ->
-        val log = logs.firstOrNull { it.date == date }
+        val log = logs.filter { it.date == date }.maxByOrNull { it.id }
         val current = when {
-            log == null || (!log.completed && log.value == 0) -> "Sin estado"
+            log == null || (!log.completed && log.value == 0 && log.durationMs == 0L && log.checklistState.values.none { it }) -> "Sin estado"
             log.completed -> "Completado"
-            log.value > 0 -> "En progreso"
+            log.value > 0 || log.durationMs > 0 || log.checklistState.values.any { it } -> "En progreso"
             else -> "No completado"
         }
         val next = when (current) {

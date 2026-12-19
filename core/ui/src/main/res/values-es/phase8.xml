@@ -137,4 +137,9 @@
     <string name="p8_focus_alarm_selected">Audio seleccionado</string>
     <string name="p8_focus_alarm_fallback">El audio elegido no está disponible. Se utilizó un sonido alternativo.</string>
     <string name="p8_focus_alarm_preview_error">No se pudo reproducir la muestra.</string>
+    <string name="focus_habits_pending_time">De tiempo pendientes</string>
+    <string name="focus_habits_completed">Completados hoy</string>
+    <string name="focus_habits_all">Todos los hábitos</string>
+    <string name="focus_habits_empty">No hay hábitos en esta lista.</string>
+    <string name="focus_habit_already_completed">Este hábito ya está completo hoy. Puedes iniciar otra sesión.</string>
 </resources>

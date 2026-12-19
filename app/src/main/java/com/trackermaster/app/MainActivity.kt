@@ -68,12 +68,36 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var focusController: FocusTimerController
     @Inject lateinit var backupManager: BackupManager
     @Inject lateinit var lifeReviews: com.trackermaster.core.data.insights.LifeReviews
+    @Inject lateinit var sleepHistory: com.trackermaster.core.data.insights.SleepHistory
+    @Inject lateinit var taskAssistant: com.trackermaster.core.data.insights.TaskAssistant
     @Inject lateinit var cloudSync: com.trackermaster.core.data.sync.CloudSyncManager
+    private var reviewJob: kotlinx.coroutines.Job? = null
 
     override fun onStart() {
         super.onStart()
         cloudSync.foreground(true)
-        lifecycleScope.launch { runCatching { lifeReviews.catchUp() } }
+        reviewJob = lifecycleScope.launch {
+            try {
+                sleepHistory.refresh()
+                lifeReviews.weeklyReview()?.let {
+                    notifyWeeklyReview(it.id)
+                    taskAssistant.prepareGoals(it)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w("WeeklyReview", "No se pudo actualizar la revisión semanal")
+            }
+        }
+        lifecycleScope.launch {
+            try {
+                taskAssistant.prepareTasks()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                taskAssistant.status.value = failure.message ?: "La revisión de tareas sigue pendiente"
+            }
+        }
         lifecycleScope.launch {
             if(unlockStore.settings.first().enabled && !UnlockMonitorSignals.running.value) unlockController.start()
             val focus=focusProgress.checkpoint()
@@ -86,8 +110,31 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onStop() {
+        reviewJob?.cancel()
         cloudSync.foreground(false)
         super.onStop()
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun notifyWeeklyReview(id: String) {
+        val notifications = androidx.core.app.NotificationManagerCompat.from(this)
+        if (!notifications.areNotificationsEnabled()) return
+        if (android.os.Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val channel = "weekly_review"
+        val manager = getSystemService(android.app.NotificationManager::class.java)
+        manager.createNotificationChannel(android.app.NotificationChannel(channel, "Revisión semanal", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+        if (manager.getNotificationChannel(channel)?.importance == android.app.NotificationManager.IMPORTANCE_NONE) return
+        val delivered = getSharedPreferences(channel, MODE_PRIVATE)
+        if (delivered.getString("last", null) == id) return
+        val open = android.app.PendingIntent.getActivity(this, 82, Intent(this, MainActivity::class.java)
+            .putExtra("tab","review/$id").addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+        notifications.notify(2082, androidx.core.app.NotificationCompat.Builder(this,channel)
+            .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle("Tu revisión semanal está lista")
+            .setContentText("Consulta los últimos siete días en TrackMaster.")
+            .setContentIntent(open).setAutoCancel(true).setOnlyAlertOnce(true).build())
+        delivered.edit().putString("last",id).apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -238,6 +285,9 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             "focus" -> if (currentRoute != Routes.Focus.route) navController.navigate(Routes.Focus.route) { launchSingleTop=true }
             "journal" -> navController.navigate(Routes.Journal.route) { launchSingleTop=true }
             "insights" -> navController.navigate(Routes.Insights.route) { launchSingleTop=true }
+            else -> if (startTab?.matches(Regex("review/weekly-[0-9]{4}-[0-9]{2}-[0-9]{2}")) == true) {
+                navController.navigate(startTab) { launchSingleTop=true }
+            }
         }
     }
 
@@ -279,12 +329,18 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             composable(Routes.Habits.route+"?habitId={habitId}",arguments=listOf(androidx.navigation.navArgument("habitId") {
                 type=androidx.navigation.NavType.StringType;nullable=true;defaultValue=null
             })) { entry -> HabitsScreen(openHabitId=entry.arguments?.getString("habitId")?.toLongOrNull()) }
+            composable("habit_history/{habitId}/{day}") { entry ->
+                val id = entry.arguments?.getString("habitId")?.toLongOrNull()
+                val date = entry.arguments?.getString("day")?.toLongOrNull()?.let(java.time.LocalDate::ofEpochDay)
+                HabitsScreen(openHabitId = id, initialCalendarDate = date)
+            }
             composable(Routes.Tasks.route + "?taskId={taskId}", arguments = listOf(androidx.navigation.navArgument("taskId") {
                 type = androidx.navigation.NavType.StringType; nullable = true; defaultValue = null
-            })) { entry -> TasksScreen(initialTaskId = entry.arguments?.getString("taskId")?.toLongOrNull()) }
+            })) { entry -> TasksScreen(initialTaskId = entry.arguments?.getString("taskId")?.toLongOrNull(),
+                onFocus = { navController.navigate(Routes.Focus.route) }) }
             composable(Routes.Mood.route) { JournalScreen() }
             composable(Routes.Expense.route) { ExpenseScreen(quickEntry=quickEntry,quickToken=quickToken,onQuickConsumed=onQuickConsumed) }
-            composable("unrecorded") { com.trackermaster.app.ui.UnrecordedHabitsScreen(onFocus = { id -> navController.navigate("focus?habitId=$id") }, onBack = { navController.navigate(Routes.Home.route) { launchSingleTop = true } }) }
+            composable("unrecorded") { com.trackermaster.app.ui.UnrecordedHabitsScreen(onFocus = { id -> navController.navigate("focus?habitId=$id") }, onBack = { navController.navigate(Routes.Home.route) { launchSingleTop = true } }, onHistory = { id, day -> navController.navigate("habit_history/$id/$day") }) }
             composable(Routes.Focus.route + "?habitId={habitId}", arguments = listOf(androidx.navigation.navArgument("habitId") {
                 type = androidx.navigation.NavType.StringType; nullable = true; defaultValue = null
             })) { entry -> FocusScreen(onStatistics={navController.navigate("focus_insights")}, initialHabitId=entry.arguments?.getString("habitId")?.toLongOrNull(), confirmStopRequest=focusConfirmStop, onStopRequestConsumed=onFocusStopConsumed) }
@@ -292,6 +348,10 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             composable(Routes.Insights.route) { InsightsScreen(onBack={navController.popBackStack()}) }
             composable("goals") { InsightsScreen(initialTab=1,onBack={navController.popBackStack()}) }
             composable("focus_insights") { InsightsScreen(initialFilter="Focus",onBack={navController.popBackStack()}) }
+            composable("sleep_insights") { InsightsScreen(initialFilter="Sueño",onBack={navController.popBackStack()}) }
+            composable("review/{id}") { entry ->
+                InsightsScreen(initialTab=2,onBack={navController.popBackStack()},reviewId=entry.arguments?.getString("id"))
+            }
             composable(Routes.Settings.route) { SettingsScreen() }
             composable(Routes.MoodCalendar.route) { MoodCalendarScreen() }
             composable(Routes.Achievements.route) { AchievementsScreen() }

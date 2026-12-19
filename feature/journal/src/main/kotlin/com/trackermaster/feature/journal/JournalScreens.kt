@@ -64,10 +64,29 @@ class JournalViewModel @Inject constructor(private val repo: JournalRepository,p
     val all = repo.observeAllEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val moods = moodRepo.observeEntries().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val habits = habits.observeActiveHabits().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val templates = repo.observeTemplates().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val levels = HabitScheduleLogic.defaultMoodLevels()
     val error=MutableStateFlow<String?>(null)
     val busy=MutableStateFlow(false)
     fun versions(id: Long)=repo.versions(id)
+    fun saveTemplate(template: com.trackermaster.core.data.repository.JournalTemplate) = viewModelScope.launch {
+        runCatching { repo.saveTemplate(template) }.onFailure { error.value = it.message ?: "No se pudo guardar la plantilla" }
+    }
+    fun deleteTemplate(id: Long) = viewModelScope.launch {
+        runCatching { repo.deleteTemplate(id) }.onFailure { error.value = "No se pudo eliminar la plantilla" }
+    }
+    fun openTemplate(id: Long, date: LocalDate, onOpen: (com.trackermaster.core.data.repository.JournalTemplateDraft) -> Unit) = viewModelScope.launch {
+        runCatching { repo.templateDraft(id, date) }.onSuccess(onOpen).onFailure { error.value = it.message ?: "No se pudo abrir la entrada" }
+    }
+    fun editEntry(entry: JournalEntry, onTemplate: (com.trackermaster.core.data.repository.JournalTemplateDraft) -> Unit, onNormal: (JournalEntry) -> Unit) = viewModelScope.launch {
+        runCatching { repo.templateDraftForEntry(entry.id) }.onSuccess { if (it != null) onTemplate(it) else onNormal(entry) }
+            .onFailure { error.value = it.message ?: "No se pudo abrir la entrada" }
+    }
+    fun saveTemplateDraft(draft: com.trackermaster.core.data.repository.JournalTemplateDraft, onSaved: () -> Unit) = viewModelScope.launch {
+        if (busy.value) return@launch
+        busy.value = true
+        try { repo.saveTemplateDraft(draft); onSaved() } catch (e: Exception) { error.value = e.message ?: "No se pudo guardar" } finally { busy.value = false }
+    }
     fun save(entry: JournalEntry,onSaved: ()->Unit)=viewModelScope.launch {
         if(busy.value) return@launch
         busy.value=true
@@ -91,11 +110,16 @@ class JournalViewModel @Inject constructor(private val repo: JournalRepository,p
 @Composable
 fun JournalScreen(vm: JournalViewModel = hiltViewModel()) {
     val all by vm.all.collectAsStateWithLifecycle();val habits by vm.habits.collectAsStateWithLifecycle()
+    val templates by vm.templates.collectAsStateWithLifecycle()
     val moods by vm.moods.collectAsStateWithLifecycle();val error by vm.error.collectAsStateWithLifecycle();val busy by vm.busy.collectAsStateWithLifecycle()
     var tab by remember {mutableIntStateOf(0)};var query by remember {mutableStateOf("")};var searching by remember {mutableStateOf(false)}
     var menu by remember {mutableStateOf(false)};var trash by remember {mutableStateOf(false)};var lucidOnly by remember {mutableStateOf(false)}
     var moodOnly by remember {mutableStateOf(false)};var moodPanel by remember {mutableStateOf(false)}
     var calendarOpen by remember {mutableStateOf(false)}
+    var createMenu by remember { mutableStateOf(false) }
+    var chooseTemplate by remember { mutableStateOf(false) }
+    var manageTemplates by remember { mutableStateOf(false) }
+    var templateDraft by remember { mutableStateOf<com.trackermaster.core.data.repository.JournalTemplateDraft?>(null) }
     var importPreview by remember { mutableStateOf<List<DiaryImportRow>?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -127,7 +151,7 @@ fun JournalScreen(vm: JournalViewModel = hiltViewModel()) {
             DropdownMenuItem(text={Text("Calendario mensual")},onClick={calendarOpen=true;menu=false})
             DropdownMenuItem(text={Text("Estado de ánimo e historial")},onClick={moodPanel=true;menu=false})
         }}
-    })},floatingActionButton={if(!trash) FloatingActionButton({val now=LocalDateTime.now();editor=JournalEntry(richTextHtml="",createdAt=now,updatedAt=now,kind=kind)}) {Icon(Icons.Default.Add,"Crear entrada")}}) {pad ->
+    })},floatingActionButton={if(!trash) FloatingActionButton({createMenu=true}) {Icon(Icons.Default.Add,"Crear entrada")}}) {pad ->
         Column(Modifier.padding(pad)) {
             TabRow(tab) {Tab(tab==0,{tab=0;lucidOnly=false},text={Text("Diario personal")});Tab(tab==1,{tab=1;moodOnly=false},text={Text("Diario de sueños")})}
             if(searching) OutlinedTextField(query,{query=it},label={Text("Texto, etiqueta, emoción o fecha")},modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp))
@@ -137,6 +161,18 @@ fun JournalScreen(vm: JournalViewModel = hiltViewModel()) {
             }
         }
     }
+    if (createMenu) AlertDialog(onDismissRequest={createMenu=false}, title={Text("Nueva entrada")}, text={Column {
+        TextButton(onClick={createMenu=false;val now=LocalDateTime.now();editor=JournalEntry(richTextHtml="",createdAt=now,updatedAt=now,kind=kind)}) { Text("Entrada normal") }
+        TextButton(onClick={createMenu=false;chooseTemplate=true}) { Text("Crear desde plantilla") }
+        TextButton(onClick={createMenu=false;manageTemplates=true}) { Text("Administrar plantillas") }
+    }},confirmButton={TextButton(onClick={createMenu=false}) {Text("Cancelar")}})
+    if (chooseTemplate) JournalTemplatePicker(templates, onDismiss={chooseTemplate=false}, onChoose={id,date ->
+        vm.openTemplate(id,date) { templateDraft=it;chooseTemplate=false }
+    })
+    if (manageTemplates) JournalTemplateManager(templates,habits,onDismiss={manageTemplates=false},onSave={vm.saveTemplate(it)},onDelete={vm.deleteTemplate(it)})
+    templateDraft?.let { draft -> JournalTemplateEditor(draft,habits,busy,onDismiss={templateDraft=null},onSave={changed ->
+        vm.saveTemplateDraft(changed) { templateDraft=null;selectedId=null;tab=0 }
+    }) }
     importPreview?.let { rows -> DiaryImportPreview(rows, all, busy, onDismiss = { importPreview = null }, onImport = { selected, seenIds ->
         val importedAt = LocalDateTime.now()
         vm.importEntries(selected.map { row -> JournalEntry(title = "Entrada ${row.date}", richTextHtml = encodeImportedText(row.body),
@@ -150,7 +186,7 @@ fun JournalScreen(vm: JournalViewModel = hiltViewModel()) {
             item {Text(stripHtml(entry.richTextHtml));Text("${entry.tags} ${entry.emotions}");if(entry.lucid) Text("Sueño lúcido")}
             items(entry.attachments) {AttachmentPreview(it)}
             item {TextButton({history=entry.id;selectedId=null}) {Text("Historial de versiones")}}
-            if(entry.deletedAt==null) item {TextButton({editor=entry;selectedId=null}) {Text("Editar")}}
+            if(entry.deletedAt==null) item {TextButton({selectedId=null;vm.editEntry(entry,onTemplate={templateDraft=it},onNormal={editor=it})}) {Text("Editar")}}
             else item {TextButton({vm.recover(entry.id);selectedId=null}) {Text("Recuperar de la papelera")}}
             item {TextButton({deleting=entry;selectedId=null}) {Text(if(entry.deletedAt==null) "Mover a papelera" else "Eliminar definitivamente")}}
         }},confirmButton={TextButton({selectedId=null}) {Text("Cerrar")}})

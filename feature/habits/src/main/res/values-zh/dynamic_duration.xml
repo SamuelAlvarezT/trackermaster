@@ -12,4 +12,5 @@
     <string name="dynamic_reason_no_progress">没有进度</string>
     <string name="dynamic_reason_partial">部分完成</string>
     <string name="dynamic_reason_complete">达到目标</string>
+    <string name="dynamic_reason_exempted">因事件豁免的一天</string>
 </resources>

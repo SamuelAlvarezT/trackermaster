@@ -41,6 +41,8 @@ interface HabitDao {
 
 @Dao
 interface HabitLogDao {
+    @Delete
+    suspend fun delete(log: HabitLogEntity)
     @Query("SELECT * FROM habit_logs WHERE habitId = :habitId ORDER BY dateEpoch DESC")
     fun observeByHabit(habitId: Long): Flow<List<HabitLogEntity>>
 
@@ -169,6 +171,24 @@ interface AchievementDao {
 interface TaskDao {
     @Query("SELECT * FROM tasks ORDER BY id DESC")
     fun observeTasks(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks WHERE id=:id")
+    suspend fun taskById(id: Long): TaskEntity?
+
+    @Query("UPDATE tasks SET title=:title,priority=:priority,project=:project,area=:area,estimatedMinutes=:minutes WHERE id=:id")
+    suspend fun updateDetails(id: Long,title: String,priority: String,project: String,area: String,minutes: Int?)
+
+    @Query("UPDATE tasks SET completed=:done,completedAtEpoch=:at WHERE id=:id")
+    suspend fun setCompletion(id: Long,done: Boolean,at: Long?)
+
+    @Query("UPDATE tasks SET archived=:archived WHERE id=:id")
+    suspend fun setArchived(id: Long,archived: Boolean)
+
+    @Query("UPDATE tasks SET plannedDate=:day WHERE id=:id")
+    suspend fun setPlannedDate(id: Long, day: String?)
+
+    @Query("UPDATE tasks SET plannedTimeMinutes=:minutes WHERE id=:id")
+    suspend fun setPlannedTime(id: Long, minutes: Int?)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(task: TaskEntity): Long

@@ -11,4 +11,11 @@
     <string name="habit_scheduled_date">Scheduled for %1$s</string>
     <string name="habit_not_date">Not due on %1$s</string>
     <string name="habit_today_progress">Today: %1$s · %2$s completed</string>
+    <string name="habit_pending_group">Pending today (%1$d)</string>
+    <string name="habit_completed_group">Completed (%1$d)</string>
+    <string name="habit_just_completed">Habit completed</string>
+    <string name="habit_undo">Undo</string>
+    <string name="habit_event_exempted">Exempted by event</string>
+    <string name="habit_event_group">Exempted by events</string>
+    <string name="habit_no_pending_today">No habits are pending today.</string>
 </resources>

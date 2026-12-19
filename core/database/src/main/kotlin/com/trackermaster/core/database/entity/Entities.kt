@@ -193,5 +193,10 @@ data class TaskEntity(
     val completedAtEpoch: Long? = null,
     val cancelledAtEpoch: Long? = null,
     @ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    val plannedTimeMinutes: Int? = null,
+    @ColumnInfo(defaultValue = "''") val priority: String = "",
+    @ColumnInfo(defaultValue = "''") val project: String = "",
+    @ColumnInfo(defaultValue = "''") val area: String = "",
+    val estimatedMinutes: Int? = null,
 )
 

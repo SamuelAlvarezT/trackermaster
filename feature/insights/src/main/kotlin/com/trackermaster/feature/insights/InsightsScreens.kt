@@ -55,13 +55,12 @@ class InsightsViewModel @Inject constructor(private val repo: LifeRepository,pri
         catch(e: Exception) { error.value=e.message ?: "No se pudo generar la revisión" }
         finally { working.value=false }
     }
-    fun configure(key: String) { runCatching { apiKey.save(key) }.onFailure { error.value="No se pudo proteger la clave en el dispositivo" } }
-    fun configured() = apiKey.configured()
+    val geminiConfigured = apiKey.isConfigured
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InsightsScreen(initialTab: Int=0,initialFilter: String="Todas",onBack: ()->Unit={},vm: InsightsViewModel=hiltViewModel()) {
+fun InsightsScreen(initialTab: Int=0,initialFilter: String="Todas",onBack: ()->Unit={},vm: InsightsViewModel=hiltViewModel(),reviewId: String?=null) {
     var tab by remember { mutableIntStateOf(initialTab) }
     val error by vm.error.collectAsStateWithLifecycle()
     Scaffold(contentWindowInsets=WindowInsets(0,0,0,0),topBar={ TopAppBar(title={ Text("Estadísticas",maxLines=1) },navigationIcon={ IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Volver") } }) }) { pad ->
@@ -69,7 +68,7 @@ fun InsightsScreen(initialTab: Int=0,initialFilter: String="Todas",onBack: ()->U
             ScrollableTabRow(selectedTabIndex=tab,edgePadding=8.dp) {
                 listOf("Resultados","Objetivos y planes","Revisiones").forEachIndexed { i,title -> Tab(selected=tab==i,onClick={tab=i},text={Text(title)}) }
             }
-            when(tab) { 0 -> Results(vm,initialFilter);1 -> GoalsPanel(vm);else -> ReviewsPanel(vm) }
+            when(tab) { 0 -> Results(vm,initialFilter);1 -> GoalsPanel(vm);else -> ReviewsPanel(vm,reviewId) }
         }
     }
     error?.let { AlertDialog(onDismissRequest={vm.error.value=null},title={Text("Aviso")},text={Text(it)},confirmButton={TextButton({vm.error.value=null}) {Text("Cerrar")}}) }
@@ -100,9 +99,12 @@ private fun Results(vm: InsightsViewModel,initialFilter: String) {
         item { PeriodSelector(vm) }
         report?.let { r ->
             item { Text("${r.comparison.current.start} — ${r.comparison.current.end}\nFrente a ${r.comparison.previous.start} — ${r.comparison.previous.end}\n${if(r.comparison.provisional) "Informe provisional" else "Periodo cerrado"}",style=MaterialTheme.typography.bodySmall) }
-            item { LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { items(listOf("Todas","Habits","Tasks","Money","Focus","Journal","Objetivos")) { name -> FilterChip(selected=filter==name,onClick={filter=name},label={Text(name)}) } } }
+            item { LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { items(listOf("Todas","Habits","Tasks","Money","Focus","Journal","Sueño","Objetivos")) { name -> FilterChip(selected=filter==name,onClick={filter=name},label={Text(name)}) } } }
             if(filter in listOf("Todas","Habits")) item { DailyChart("Habits · evolución en días equivalentes",r.comparison.current,r.habitDaily,"días") }
             if(filter in listOf("Todas","Focus")) item { DailyChart("Focus · minutos por día",r.comparison.current,r.focusDaily,"min") }
+            if(filter == "Sueño" || (filter == "Todas" && r.sleepDaily.isNotEmpty())) item {
+                DailyChart("Sueño estimado por noche",r.comparison.current,r.sleepDaily,"h")
+            }
             items(r.metrics.filter { filter=="Todas" || it.title.startsWith(filter) },key={it.key}) { metric ->
                 Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                     Text(metric.title,style=MaterialTheme.typography.titleSmall)
@@ -213,16 +215,39 @@ private fun DailyChart(title: String,span: DateSpan,values: Map<LocalDate,Double
 }
 
 @Composable
-private fun ReviewsPanel(vm: InsightsViewModel) {
+private fun ReviewsPanel(vm: InsightsViewModel, reviewId: String?) {
     val records by vm.reviews.collectAsStateWithLifecycle();val busy by vm.working.collectAsStateWithLifecycle()
     val hideMoney by vm.hideMoney.collectAsStateWithLifecycle()
-    var selected by remember { mutableStateOf<ReviewRecord?>(null) };var setup by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<ReviewRecord?>(null) }
+    val geminiConfigured by vm.geminiConfigured.collectAsStateWithLifecycle()
+    var opened by remember(reviewId) { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var notificationsAllowed by remember {
+        mutableStateOf(androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted -> notificationsAllowed = granted }
+    LaunchedEffect(reviewId,records) {
+        if (!opened && reviewId != null) records.firstOrNull { it.id == reviewId }?.let {
+            selected = it
+            opened = true
+        }
+    }
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        item { PeriodSelector(vm);Text("Las revisiones semanales se preparan desde el domingo. Si no abres la app, se recuperan al volver. Cada versión queda guardada.") }
+        item {
+            PeriodSelector(vm)
+            Text("Gemini prepara la revisión de los últimos siete días el domingo o en la siguiente apertura.")
+            if (!notificationsAllowed && android.os.Build.VERSION.SDK_INT >= 33) {
+                TextButton({ notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Activar aviso semanal") }
+            }
+        }
         item { Button({vm.generate()},enabled=!busy) {Text("Guardar revisión local")} }
-        item { OutlinedButton({if(vm.configured()) vm.generate(ai=true) else setup=true},enabled=!busy) {Text("Analizar con IA / reutilizar")} }
-        item { TextButton({if(vm.configured()) vm.generate(ai=true,refresh=true) else setup=true},enabled=!busy) {Text("Actualizar IA manualmente")} }
-        item { TextButton({setup=true}) {Text("Configurar Gemini")};if(busy) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (geminiConfigured) {
+            item { OutlinedButton({vm.generate(ai=true)},enabled=!busy) {Text("Analizar con Gemini")} }
+            item { TextButton({vm.generate(ai=true,refresh=true)},enabled=!busy) {Text("Actualizar análisis")} }
+        } else item { Text("Añade tu clave en Ajustes → Gemini para activar el análisis con IA.") }
+        if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if(records.isEmpty()) item {Text("Aún no hay revisiones guardadas.")}
         items(records,key={it.id}) { record -> OutlinedCard(onClick={selected=record},modifier=Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
             Text("${LifePeriod.valueOf(record.period).label}: ${record.start} — ${record.end}")
@@ -234,25 +259,4 @@ private fun ReviewsPanel(vm: InsightsViewModel) {
         item {Text(if(hideMoney) r.calculated.lineSequence().filterNot {it.startsWith("Money")}.joinToString("\n") else r.calculated)}
         item {Text(if(hideMoney) "Análisis guardado. Para consultarlo completo, muestra los importes desde Money." else r.analysis)}
     }},confirmButton={TextButton({selected=null}) {Text("Cerrar")}}) }
-    if(setup) ApiSetup(onDismiss={setup=false},onSave={vm.configure(it);setup=false})
-}
-
-@Composable
-private fun ApiSetup(onDismiss: ()->Unit,onSave: (String)->Unit) {
-    var key by remember { mutableStateOf("") };var free by remember { mutableStateOf(false) }
-    val context=LocalContext.current
-    val activity=remember(context) { generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }.filterIsInstance<android.app.Activity>().firstOrNull() }
-    DisposableEffect(activity) {
-        val window=activity?.window
-        val wasSecure=((window?.attributes?.flags ?: 0) and android.view.WindowManager.LayoutParams.FLAG_SECURE)!=0
-        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { if(!wasSecure) window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
-    }
-    AlertDialog(onDismissRequest=onDismiss,properties=androidx.compose.ui.window.DialogProperties(securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn),title={Text("Gemini · clave propia")},text={ Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Text("Modelo: gemini-2.5-flash-lite. Usa un proyecto gratuito SIN facturación. La app no activa facturación; una clave de un proyecto de pago sí podría generar cargos. Consulta tus cuotas en AI Studio.")
-        Text("Se envían solo cifras agregadas; Google puede usar datos del nivel gratuito para mejorar sus productos. No se envían textos, imágenes ni nombres personales.")
-        OutlinedTextField(key,{key=it},label={Text("Clave API")},visualTransformation=PasswordVisualTransformation(),keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),singleLine=true)
-        Row { Checkbox(free,{free=it});Text("Confirmo que mi proyecto no tiene facturación habilitada") }
-        Text("La clave se cifra en este dispositivo y queda excluida de las copias de seguridad.",style=MaterialTheme.typography.bodySmall)
-    } },confirmButton={TextButton({onSave(key)},enabled=free && key.isNotBlank()) {Text("Guardar")}},dismissButton={Row { TextButton({onSave("")}) {Text("Quitar clave")};TextButton(onDismiss) {Text("Cancelar")} }})
 }

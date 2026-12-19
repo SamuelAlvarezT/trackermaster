@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +28,8 @@ interface HabitDynamicGoalDao {
     fun observe(habitId: Long, day: Long): Flow<HabitDynamicGoalEntity?>
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(goal: HabitDynamicGoalEntity)
+    @Update
+    suspend fun update(goal: HabitDynamicGoalEntity)
     @Query("DELETE FROM habit_dynamic_goals WHERE habitId=:habitId")
     suspend fun deleteForHabit(habitId: Long)
 }

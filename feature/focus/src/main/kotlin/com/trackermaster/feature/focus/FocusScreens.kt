@@ -51,6 +51,7 @@ fun FocusContent(state: FocusUiState,onAction: (FocusAction)->Unit,onStatistics:
     val habitId=if (runtime.active) runtime.habitId else state.selectedHabitId
     val habit=state.habits.firstOrNull { it.id==habitId }
     var expanded by remember { mutableStateOf(false) }
+    var habitFilter by remember { mutableIntStateOf(0) }
     var durationFocused by remember { mutableStateOf(false) }
     var durationInput by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(displayMinutes)) }
     LaunchedEffect(displayMinutes, durationFocused, runtime.active) {
@@ -82,6 +83,37 @@ fun FocusContent(state: FocusUiState,onAction: (FocusAction)->Unit,onStatistics:
         text = { Text(stringResource(P8R.string.p8_focus_confirm_message)) },
         confirmButton = { TextButton(onClick = { confirmStop = false; onAction(FocusAction.Stop) }) { Text(stringResource(P8R.string.p8_focus_confirm_finish)) } },
         dismissButton = { TextButton(onClick = { confirmStop = false }) { Text(stringResource(P8R.string.p8_focus_confirm_cancel)) } }
+    )
+    if (expanded) AlertDialog(
+        onDismissRequest = { expanded = false },
+        title = { Text(stringResource(P8R.string.p8_focus_habit)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(P8R.string.focus_habits_pending_time, P8R.string.focus_habits_completed,
+                        P8R.string.focus_habits_all).forEachIndexed { index, label ->
+                        FilterChip(selected = habitFilter == index, onClick = { habitFilter = index },
+                            label = { Text(stringResource(label)) })
+                    }
+                }
+                val visible = when (habitFilter) {
+                    0 -> state.habits.filter { it.id in state.pendingTimeHabitIds }
+                    1 -> state.habits.filter { it.id in state.completedTimeHabitIds }
+                    else -> state.habits
+                }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    item { TextButton(onClick = { onAction(FocusAction.HabitSelected(null)); expanded = false }) {
+                        Text(stringResource(P8R.string.p8_focus_none))
+                    } }
+                    items(visible, key = { it.id }) { h ->
+                        TextButton(onClick = { onAction(FocusAction.HabitSelected(h.id)); expanded = false },
+                            modifier = Modifier.fillMaxWidth()) { Text(h.name, modifier = Modifier.fillMaxWidth()) }
+                    }
+                    if (visible.isEmpty()) item { Text(stringResource(P8R.string.focus_habits_empty)) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { expanded = false }) { Text(stringResource(P8R.string.p8_focus_alarm_cancel)) } }
     )
     LazyColumn(state=listState,modifier=Modifier.fillMaxSize().imePadding().padding(horizontal=24.dp),contentPadding=PaddingValues(top=24.dp,bottom=16.dp),verticalArrangement=Arrangement.spacedBy(16.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         item { Text(stringResource(P8R.string.p8_focus_title),style=MaterialTheme.typography.headlineMedium)
@@ -118,16 +150,14 @@ fun FocusContent(state: FocusUiState,onAction: (FocusAction)->Unit,onStatistics:
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),singleLine=true,
             modifier=Modifier.fillMaxWidth().onFocusChanged { durationFocused = it.isFocused }.testTag("focus_duration")) }
         item { Box(Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick={expanded=true},enabled=!runtime.active && !alarmActive && !state.loading,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("focus_habit")) {
+            OutlinedButton(onClick={habitFilter=0;expanded=true},enabled=!runtime.active && !alarmActive && !state.loading,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("focus_habit")) {
                 Text("${stringResource(P8R.string.p8_focus_habit)}: ${habit?.name ?: stringResource(P8R.string.p8_focus_none)}")
-            }
-            DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
-                DropdownMenuItem(text={Text(stringResource(P8R.string.p8_focus_none))},onClick={onAction(FocusAction.HabitSelected(null));expanded=false})
-                state.habits.forEach { h -> DropdownMenuItem(text={Text(h.name)},onClick={onAction(FocusAction.HabitSelected(h.id));expanded=false}) }
             }
         } }
         if(habit!=null) item {
             Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                if (habit.id in state.completedTimeHabitIds) Text(stringResource(P8R.string.focus_habit_already_completed),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 if(habit.targetDurationMs>0) Text(stringResource(P8R.string.p8_focus_goal,
                     stringResource(P8R.string.p8_focus_minutes,number.format(habit.targetDurationMs/60_000.0))))
                 if (habit.progressType in listOf(ProgressType.TIMER, ProgressType.STOPWATCH)) {

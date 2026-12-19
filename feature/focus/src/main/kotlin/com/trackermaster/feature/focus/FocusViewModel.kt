@@ -6,16 +6,20 @@ import androidx.lifecycle.viewModelScope
 import com.trackermaster.core.data.progress.*
 import com.trackermaster.core.data.repository.*
 import com.trackermaster.core.domain.model.*
+import com.trackermaster.core.domain.HabitScheduleLogic
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import java.time.LocalDate
 
 data class FocusUiState(
     val runtime: FocusRuntimeState = FocusRuntimeState(),
     val alarm: FocusAlarmState = FocusAlarmState(),
     val habits: List<Habit> = emptyList(),
     val todayHabitDurations: Map<Long, Long> = emptyMap(),
+    val pendingTimeHabitIds: Set<Long> = emptySet(),
+    val completedTimeHabitIds: Set<Long> = emptySet(),
     val sessions: List<FocusSession> = emptyList(),
     val category: FocusCategoryType = FocusCategoryType.WORK,
     val selectedHabitId: Long? = null,
@@ -63,11 +67,12 @@ class FocusViewModel @Inject constructor(runtime: FocusProgressRepository, habit
         val durations = rows.associate { (habit, logs) ->
             habit.id to (logs.filter { it.date == day }.maxByOrNull { it.id }?.durationMs?.coerceAtLeast(0) ?: 0L)
         }
-        options to durations
+        Triple(options, durations, focusHabitGroups(rows, day))
     } }
     private val runtimeWithAlarm = combine(runtime.observeRuntime(), alarmStore.state) { runtimeState, alarm -> runtimeState to alarm }
     val uiState=combine(runtimeWithAlarm,habitOptions,draft,history,FocusTimerSignals.error) { r,h,d,s,e ->
-        d.copy(runtime=r.first,alarm=r.second,habits=h.first,todayHabitDurations=h.second,sessions=s.first,score=s.second,todaySeconds=s.third,error=d.error || e,loading=false)
+        d.copy(runtime=r.first,alarm=r.second,habits=h.first,todayHabitDurations=h.second,pendingTimeHabitIds=h.third.first,
+            completedTimeHabitIds=h.third.second,sessions=s.first,score=s.second,todaySeconds=s.third,error=d.error || e,loading=false)
     }.catch { emit(FocusUiState(error=true,loading=false)) }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),FocusUiState())
 
     init { if(!restoredDuration) viewModelScope.launch {
@@ -106,6 +111,20 @@ class FocusViewModel @Inject constructor(runtime: FocusProgressRepository, habit
             }
         }
     }
+}
+
+internal fun focusHabitGroups(rows: List<Pair<Habit, List<HabitLog>>>, day: LocalDate): Pair<Set<Long>, Set<Long>> {
+    val pending = mutableSetOf<Long>()
+    val completed = mutableSetOf<Long>()
+    for ((habit, logs) in rows) {
+        val log = logs.filter { it.date == day }.maxByOrNull { it.id }
+        val type = log?.progressTypeAtLog ?: habit.progressType
+        if (type !in listOf(ProgressType.TIMER, ProgressType.STOPWATCH)) continue
+        val target = log?.targetDurationMsAtLog ?: habit.targetDurationMs
+        val done = log?.let { it.completed || (it.completionSource != "manual_uncomplete" && target > 0 && it.durationMs >= target) } == true
+        if (done) completed += habit.id else if (HabitScheduleLogic.isDueOnDate(habit, day)) pending += habit.id
+    }
+    return pending to completed
 }
 
 internal fun suggestedFocusMinutes(targetMs: Long, completedMs: Long): Int? {

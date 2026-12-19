@@ -42,4 +42,11 @@
     <string name="habit_scheduled_date">Programados para %1$s</string>
     <string name="habit_not_date">No tocan el %1$s</string>
     <string name="habit_today_progress">Hoy: %1$s · %2$s realizados</string>
+    <string name="habit_pending_group">Pendientes hoy (%1$d)</string>
+    <string name="habit_completed_group">Completados (%1$d)</string>
+    <string name="habit_just_completed">Hábito completado</string>
+    <string name="habit_undo">Deshacer</string>
+    <string name="habit_event_exempted">Exceptuado por evento</string>
+    <string name="habit_event_group">Exceptuados por evento</string>
+    <string name="habit_no_pending_today">No hay hábitos pendientes para hoy.</string>
 </resources>

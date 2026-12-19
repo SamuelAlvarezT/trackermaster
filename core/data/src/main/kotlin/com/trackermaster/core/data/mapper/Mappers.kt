@@ -12,10 +12,15 @@ private fun decodeList(raw: String): List<String> = if (raw.isBlank()) emptyList
 private const val SUBTASK_SEP = "\u001E"
 private const val SUBTASK_FIELD_SEP = "\u001F"
 private fun encodeSubtasks(items: List<SubTask>): String =
-    items.joinToString(SUBTASK_SEP) { "${it.title.replace(SUBTASK_SEP, " ").replace(SUBTASK_FIELD_SEP, " ")}$SUBTASK_FIELD_SEP${it.completed}" }
+    items.joinToString(SUBTASK_SEP) {
+        val base = "${it.title.replace(SUBTASK_SEP, " ").replace(SUBTASK_FIELD_SEP, " ")}$SUBTASK_FIELD_SEP${it.completed}"
+        if (it.generated) base + SUBTASK_FIELD_SEP + "ai" else base
+    }
 private fun decodeSubtasks(raw: String): List<SubTask> = if (raw.isBlank()) emptyList() else raw.split(SUBTASK_SEP).mapNotNull {
     val parts = it.split(SUBTASK_FIELD_SEP)
-    parts.firstOrNull()?.takeIf { title -> title.isNotBlank() }?.let { title -> SubTask(title, parts.getOrNull(1).toBoolean()) }
+    parts.firstOrNull()?.takeIf { title -> title.isNotBlank() }?.let { title ->
+        SubTask(title, parts.getOrNull(1).toBoolean(),parts.getOrNull(2) == "ai")
+    }
 }
 private fun decodeLongList(raw: String): List<Long> = if (raw.isBlank()) emptyList() else raw.split(",").mapNotNull { it.toLongOrNull() }
 private fun encodeMap(map: Map<String, Boolean>) = map.entries.joinToString("\u001E") { "${it.key}=${it.value}" }
@@ -166,6 +171,8 @@ fun TaskEntity.toDomain(): Task = Task(
     completedAtEpoch = completedAtEpoch,
     cancelledAtEpoch = cancelledAtEpoch,
     archived = archived,
+    plannedTimeMinutes = plannedTimeMinutes,
+    priority = priority, project = project, area = area, estimatedMinutes = estimatedMinutes,
 )
 
 fun Task.toEntity(): TaskEntity = TaskEntity(
@@ -178,5 +185,7 @@ fun Task.toEntity(): TaskEntity = TaskEntity(
     completedAtEpoch = completedAtEpoch,
     cancelledAtEpoch = cancelledAtEpoch,
     archived = archived,
+    plannedTimeMinutes = plannedTimeMinutes,
+    priority = priority, project = project, area = area, estimatedMinutes = estimatedMinutes,
 )
 

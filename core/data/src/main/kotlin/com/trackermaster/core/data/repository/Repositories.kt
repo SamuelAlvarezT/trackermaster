@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
 
+data class HabitDayUndo(val before: com.trackermaster.core.database.entity.HabitLogEntity?, val after: com.trackermaster.core.database.entity.HabitLogEntity)
+
 @Singleton
 class HabitRepository @Inject constructor(
     private val habitDao: HabitDao,
@@ -34,21 +36,35 @@ class HabitRepository @Inject constructor(
     private val database: TrackermasterDatabase,
     private val clock: ProgressClock,
     private val dynamicTargets: HabitDynamicTargets = HabitDynamicTargets(database),
+    private val eventRepo: HabitEventRepository = HabitEventRepository(database),
 ) {
     private val progressDao get() = database.progressDao()
     fun observeDay() = clock.days().onEach { dynamicTargets.ensureAll(it) }
+    fun observeActiveFocusHabitId(): Flow<Long?> = progressDao.observeRuntime().map { runtime ->
+        runtime?.habitId?.takeIf { runtime.status == "RUNNING" || runtime.status == "PAUSED" }
+    }
+    fun observeEvents() = eventRepo.observe()
+    suspend fun saveEvent(event: HabitEvent) = database.withTransaction {
+        val id = eventRepo.save(event)
+        dynamicTargets.reconcileTodayInTransaction(clock.today())
+        id
+    }
+    suspend fun deleteEvent(id: Long) = database.withTransaction {
+        eventRepo.delete(id)
+        dynamicTargets.reconcileTodayInTransaction(clock.today())
+    }
     fun observeDynamicGoal(habitId: Long, date: LocalDate): Flow<DynamicGoal?> =
         database.habitDynamicGoalDao().observe(habitId, date.toEpochDay()).map { goal ->
             goal?.let { DynamicGoal(it.targetMinutes, it.previousTargetMinutes, it.previousProgressMs, it.reason) }
         }
     fun observeScheduleHistory() = progressDao.observeHistory().map { rows -> rows.map { it.toDomain() } }
     fun observePendingHabits(): Flow<List<PendingHabit>> = combine(habitDao.observeAll(),
-        progressDao.observeAllLogs(),progressDao.observeHistory(),clock.days()) { habits,logs,history,today ->
-        HabitProgressRules.pending(habits.map { it.toDomain() },logs.map { it.toDomain() },history.map { it.toDomain() },today)
+        progressDao.observeAllLogs(),progressDao.observeHistory(),clock.days(),eventRepo.observe()) { habits,logs,history,today,events ->
+        HabitProgressRules.pending(habits.map { it.toDomain() },logs.map { it.toDomain() },history.map { it.toDomain() },today,events=events)
     }.flowOn(Dispatchers.Default)
     fun observeUnrecordedDays(): Flow<List<UnrecordedHabitDay>> = combine(habitDao.observeAll(),
-        progressDao.observeAllLogs(), progressDao.observeHistory(), clock.days()) { habits, logs, history, today ->
-        HabitProgressRules.unrecordedDays(habits.map { it.toDomain() }, logs.map { it.toDomain() }, history.map { it.toDomain() }, today)
+        progressDao.observeAllLogs(), progressDao.observeHistory(), clock.days(),eventRepo.observe()) { habits, logs, history, today,events ->
+        HabitProgressRules.unrecordedDays(habits.map { it.toDomain() }, logs.map { it.toDomain() }, history.map { it.toDomain() }, today,events)
     }.flowOn(Dispatchers.Default)
     suspend fun recordPastDay(habit: Habit, date: LocalDate, completed: Boolean) {
         require(date < clock.today())
@@ -156,7 +172,8 @@ class HabitRepository @Inject constructor(
                 targetCountAtLog=existing?.targetCountAtLog ?: log.targetCountAtLog ?: version.targetCount.takeIf { targetKnown },
                 progressTypeAtLog=existing?.progressTypeAtLog?.let { ProgressType.valueOf(it) } ?: log.progressTypeAtLog ?: version.progressType.takeIf { targetKnown },
                 checklistSizeAtLog=existing?.checklistSizeAtLog ?: log.checklistSizeAtLog ?: version.checklistSize.takeIf { targetKnown },
-                completionSource=if (log.completed && (!timed || log.durationMs<version.targetDurationMs)) "manual" else "measured")
+                completionSource=if (!log.completed && log.completionSource == "manual_uncomplete") "manual_uncomplete"
+                    else if (log.completed && (!timed || log.durationMs<version.targetDurationMs)) "manual" else "measured")
             if (existing==null) habitLogDao.insert(stamped.toEntity()) else habitLogDao.update(stamped.copy(id=existing.id).toEntity())
         }
         checkAchievements(habit.id)
@@ -178,8 +195,8 @@ class HabitRepository @Inject constructor(
         val existing = habitLogDao.getForDate(habit.id, date.toEpochMilli())?.toDomain()
         val base = existing ?: HabitLog(habitId = habit.id, date = date)
         val nextLog = when {
+            existing != null && HabitScheduleLogic.isLogComplete(existing) -> base.copy(completed = false, value = 1, completionSource = "manual_uncomplete")
             existing == null || (!existing.completed && existing.value == 0) -> base.copy(completed = true, value = 1)
-            existing.completed -> base.copy(completed = false, value = 1)
             existing.value > 0 -> base.copy(completed = false, value = -1)
             else -> base.copy(completed = false, value = 0)
         }
@@ -187,10 +204,31 @@ class HabitRepository @Inject constructor(
         logHabit(habit, nextLog)
     }
 
+    /** Capture both versions in the same transaction so undo cannot overwrite later progress. */
+    suspend fun completeDayWithUndo(habit: Habit, date: LocalDate): HabitDayUndo? = database.withTransaction {
+        val before = habitLogDao.getForDate(habit.id, date.toEpochMilli())
+        val previous = before?.toDomain()
+        if (previous != null && (previous.completed || previous.value < 0)) return@withTransaction null
+        val base = previous ?: HabitLog(habitId = habit.id, date = date)
+        logHabit(habit, base.copy(completed = true, value = base.value.coerceAtLeast(1)))
+        val after = habitLogDao.getForDate(habit.id, date.toEpochMilli()) ?: return@withTransaction null
+        HabitDayUndo(before, after)
+    }
+
+    suspend fun undoDayChange(change: HabitDayUndo): Boolean = database.withTransaction {
+        val after = change.after
+        val current = habitLogDao.getForDate(after.habitId, after.dateEpoch)
+        if (current != after) return@withTransaction false
+        if (change.before == null) habitLogDao.delete(after) else habitLogDao.update(change.before)
+        true
+    }
+
     fun streakFor(habitId: Long): Flow<StreakInfo> =
-        habitLogDao.observeByHabit(habitId).map { logs ->
-            val habit = habitDao.getById(habitId)?.toDomain() ?: return@map StreakInfo(0, 0)
-            HabitScheduleLogic.calculateStreak(habit, logs.map { it.toDomain() })
+        combine(habitLogDao.observeByHabit(habitId), eventRepo.observe(), progressDao.observeHistory()) { logs, events, rows ->
+            val habit = habitDao.getById(habitId)?.toDomain() ?: return@combine StreakInfo(0, 0)
+            val history = rows.map { it.toDomain() }
+            val excluded = events.flatMap { it.dates }.filter { HabitEventRules.excepted(events, habit, it, history) }.toSet()
+            HabitScheduleLogic.calculateStreak(habit, logs.map { it.toDomain() }, exemptDays = excluded, history = history)
         }
 
     suspend fun getHeatmapData(habitId: Long, year: Int): Map<LocalDate, Int> {
@@ -201,7 +239,10 @@ class HabitRepository @Inject constructor(
     private suspend fun checkAchievements(habitId: Long) {
         val habit = habitDao.getById(habitId)?.toDomain() ?: return
         val logs = habitLogDao.getAllForHabit(habitId).map { it.toDomain() }
-        val streak = HabitScheduleLogic.calculateStreak(habit, logs)
+        val events = eventRepo.all()
+        val history = progressDao.history(habit.id).map { it.toDomain() }
+        val excluded = events.flatMap { it.dates }.filter { HabitEventRules.excepted(events, habit, it, history) }.toSet()
+        val streak = HabitScheduleLogic.calculateStreak(habit, logs, exemptDays = excluded, history = history)
         listOf(7 to "streak_7", 30 to "streak_30", 100 to "streak_100").forEach { (days, type) ->
             if (streak.best >= days && achievementDao.countByType(type, habitId) == 0) {
                 achievementDao.insert(
@@ -428,6 +469,7 @@ class DashboardRepository @Inject constructor(
 @Singleton
 class TaskRepository @Inject constructor(
     private val taskDao: TaskDao,
+    private val database: TrackermasterDatabase,
 ) {
     fun observeTasks(): Flow<List<Task>> =
         observeAllTasks().map { tasks -> tasks.filterNot { it.archived } }
@@ -439,11 +481,27 @@ class TaskRepository @Inject constructor(
         taskDao.insert(task.toEntity())
 
     suspend fun toggleTask(task: Task) =
-        taskDao.update(task.copy(completed = !task.completed,
-            completedAtEpoch = if (!task.completed) System.currentTimeMillis() else null).toEntity())
+        taskDao.setCompletion(task.id,!task.completed,if (!task.completed) System.currentTimeMillis() else null)
 
     suspend fun updateTask(task: Task) =
         taskDao.update(task.toEntity())
+
+    suspend fun updateDetails(task: Task) =
+        taskDao.updateDetails(task.id,task.title,task.priority,task.project,task.area,task.estimatedMinutes)
+
+    suspend fun setArchived(id: Long,archived: Boolean) = taskDao.setArchived(id,archived)
+
+    suspend fun editSubtasks(id: Long,edit: (List<SubTask>) -> List<SubTask>) = database.withTransaction {
+        val task = taskDao.taskById(id)?.toDomain() ?: return@withTransaction
+        val updated = edit(task.subtasks)
+        if (updated != task.subtasks) taskDao.update(task.copy(subtasks=updated).toEntity())
+    }
+
+    suspend fun setPlannedDate(id: Long, day: String?) = taskDao.setPlannedDate(id, day)
+    suspend fun setPlannedTime(id: Long, minutes: Int?) {
+        require(minutes == null || minutes in 0..1439)
+        taskDao.setPlannedTime(id, minutes)
+    }
 
     suspend fun deleteTask(task: Task) =
         taskDao.delete(task.toEntity())

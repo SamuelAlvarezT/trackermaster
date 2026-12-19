@@ -11,4 +11,11 @@
     <string name="habit_scheduled_date">%1$s 的计划</string>
     <string name="habit_not_date">%1$s 不需要</string>
     <string name="habit_today_progress">今天：目标 %1$s · 已完成 %2$s</string>
+    <string name="habit_pending_group">今日待完成（%1$d）</string>
+    <string name="habit_completed_group">已完成（%1$d）</string>
+    <string name="habit_just_completed">习惯已完成</string>
+    <string name="habit_undo">撤销</string>
+    <string name="habit_event_exempted">因事件豁免</string>
+    <string name="habit_event_group">因事件豁免</string>
+    <string name="habit_no_pending_today">今天没有待完成的习惯。</string>
 </resources>

@@ -3,6 +3,9 @@ package com.trackermaster.feature.habits
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +32,8 @@ import com.trackermaster.core.domain.HabitScheduleLogic
 import com.trackermaster.core.domain.habits.habitTimeSummary
 import com.trackermaster.core.domain.habits.formatHabitMinutes
 import com.trackermaster.core.domain.habits.HabitProgressRules
+import com.trackermaster.core.domain.habits.HabitEventRules
+import com.trackermaster.core.domain.habits.HabitEvent
 import com.trackermaster.core.domain.habits.HabitScheduleVersion
 import com.trackermaster.core.domain.habits.DynamicGoal
 import androidx.compose.material3.*
@@ -36,11 +41,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,8 +64,13 @@ import java.time.LocalDate
 @Composable
 @Suppress("UNUSED_VALUE")
 @OptIn(ExperimentalMaterial3Api::class)
-fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long? = null) {
+fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long? = null, initialCalendarDate: LocalDate? = null) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val pendingMoves by viewModel.pendingMoves.collectAsStateWithLifecycle()
+    val undoReady by viewModel.undoReady.collectAsStateWithLifecycle()
+    val undoConflict by viewModel.undoConflict.collectAsStateWithLifecycle()
+    val events by viewModel.events.collectAsStateWithLifecycle()
+    val activeFocusHabitId by viewModel.activeFocusHabitId.collectAsStateWithLifecycle()
     
     LaunchedEffect(Unit) { viewModel.resetDate() }
     var datePickerOpen by remember { mutableStateOf(false) }
@@ -67,6 +80,10 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
     var reminderHabitData by remember { mutableStateOf<Habit?>(null) }
     var descriptionHabitData by remember { mutableStateOf<Habit?>(null) }
     var calendarHabitData by remember { mutableStateOf<Habit?>(null) }
+    var calendarOpeningDate by remember { mutableStateOf<LocalDate?>(null) }
+    var showEvents by remember { mutableStateOf(false) }
+    var eventOpeningDate by remember { mutableStateOf<LocalDate?>(null) }
+    var eventInfo by remember { mutableStateOf<Pair<Habit, LocalDate>?>(null) }
     var pendingDay by remember { mutableStateOf<Pair<Habit, LocalDate>?>(null) }
     var selectedHabitForMenu by remember { mutableStateOf<Habit?>(null) }
 
@@ -74,17 +91,31 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
     LaunchedEffect(openHabitId,uiState.activeHabits) {
         openHabitId?.takeUnless { it==handledHabitId }?.let { id ->
             uiState.activeHabits.firstOrNull { it.first.id==id }?.first?.let {
-                viewModel.selectTab(0);selectedHabitForMenu=it;handledHabitId=id
+                viewModel.selectTab(0)
+                if (initialCalendarDate != null) { calendarOpeningDate = initialCalendarDate; calendarHabitData = it } else selectedHabitForMenu = it
+                handledHabitId=id
             }
         }
     }
     // This is intentionally local state: each entry into Habits starts with Today.
     var showAll by remember { mutableStateOf(false) }
     var viewMenuOpen by remember { mutableStateOf(false) }
+    var pendingExpanded by remember { mutableStateOf(true) }
+    var completedExpanded by remember { mutableStateOf(false) }
+    fun group(pair: Pair<Habit, List<HabitLog>>): Int {
+        val (habit, logs) = pair
+        val due = habitDue(habit, uiState.today, uiState.actualToday, uiState.history)
+        val log = logs.filter { it.date == uiState.today }.maxByOrNull { it.id }
+        val complete = log?.let { it.completed || (habit.id != activeFocusHabitId && HabitScheduleLogic.isLogComplete(it)) } == true
+        if (!due && !(showAll && complete)) return 2
+        return if (habit.id !in pendingMoves && complete) 1 else 0
+    }
+    fun excepted(pair: Pair<Habit, List<HabitLog>>): Boolean =
+        HabitEventRules.excepted(events, pair.first, uiState.today, uiState.history)
     val currentRawList = if (uiState.selectedTab != 0) uiState.archivedHabits
         else if (uiState.isReorderMode) uiState.activeHabits
-        else if (showAll) uiState.activeHabits.sortedBy { !habitDue(it.first, uiState.today, uiState.actualToday, uiState.history) }
-        else uiState.activeHabits.filter { habitDue(it.first, uiState.today, uiState.actualToday, uiState.history) }
+        else if (showAll) uiState.activeHabits.sortedWith(compareBy({ group(it) }, { if (group(it) == 0 && excepted(it)) 1 else 0 }))
+        else uiState.activeHabits.filter { group(it) != 2 && (group(it) == 1 || !excepted(it) || it.first.id in pendingMoves) }.sortedBy { group(it) }
     
     // We keep local list strictly for drag-drop fluidity but sync it to uiState
     var localList by remember(currentRawList) { mutableStateOf(currentRawList) }
@@ -114,6 +145,9 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
 
     val dragDropState = rememberDragDropState(lazyListState, onSwap, onDragEnd)
     val context = LocalContext.current
+    if (undoConflict) AlertDialog(onDismissRequest = viewModel::clearUndoConflict,
+        title = { Text("No se pudo deshacer") }, text = { Text("El progreso cambió después de marcar el hábito. Se conservaron los datos más recientes.") },
+        confirmButton = { TextButton(onClick = viewModel::clearUndoConflict) { Text("Aceptar") } })
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -193,6 +227,7 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
             }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { eventOpeningDate = null; showEvents = true }) { Text("Eventos") }
             TextButton(onClick = { datePickerOpen = true }, modifier = Modifier.weight(1f).testTag("habit_date_selector")) {
                 Icon(Icons.Default.DateRange, contentDescription = null); Spacer(Modifier.width(8.dp))
                 Text(uiState.today.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale)))
@@ -225,7 +260,11 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
             if (localList.isEmpty() && !showEditor) {
                 if (uiState.selectedTab == 0 && !missingHistory) Text(stringResource(R.string.habit_time_summary_habits, formatHabitMinutes(0), formatHabitMinutes(0)),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
-                EmptyState(stringResource(R.string.habit_no_habits), Modifier.weight(1f))
+                if (uiState.selectedTab == 0 && !uiState.isReorderMode) TextButton(onClick = { completedExpanded = !completedExpanded }) {
+                    Text(stringResource(R.string.habit_completed_group, 0))
+                }
+                EmptyState(stringResource(if (uiState.selectedTab == 0 && !showAll && uiState.activeHabits.isNotEmpty())
+                    R.string.habit_no_pending_today else R.string.habit_no_habits), Modifier.weight(1f))
             } else {
                 HabitWeekGrid(Modifier.padding(horizontal = HabitListHorizontalPadding + HabitCardContentPadding,
                     vertical = 4.dp)) { index ->
@@ -233,10 +272,10 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (uiState.selectedTab == 0 && !missingHistory) {
-                    val time = habitTimeSummary(uiState.activeHabits.filter { habitDue(it.first, today, uiState.actualToday, uiState.history) }
+                    val time = habitTimeSummary(uiState.activeHabits.filter { habitDue(it.first, today, uiState.actualToday, uiState.history) && (!excepted(it) || group(it) == 1) }
                         .map { (habit, logs) ->
                             val v = HabitProgressRules.versionOn(habit, today, uiState.history)
-                            habit.copy(progressType=v.progressType, targetDurationMs=v.targetDurationMs) to logs.firstOrNull { it.date == today }
+                            habit.copy(progressType=v.progressType, targetDurationMs=v.targetDurationMs) to logs.filter { it.date == today }.maxByOrNull { it.id }
                         })
                     Text(stringResource(R.string.habit_time_summary_habits, formatHabitMinutes(time.plannedMs), formatHabitMinutes(time.remainingMs)),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
@@ -266,17 +305,35 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                     itemsIndexed(localList, key = { _, pair -> pair.first.id }) { index, (habit, logs) ->
                         val habitHistory = remember(habit.id, uiState.history) { uiState.history.filter { it.habitId == habit.id } }
                         val due = habitDue(habit, today, uiState.actualToday, habitHistory)
-                        if (uiState.selectedTab == 0 && showAll && !uiState.isReorderMode &&
-                            (index == 0 || due != habitDue(localList[index - 1].first, today, uiState.actualToday, uiState.history))) {
-                            val heading = if (today == uiState.actualToday) stringResource(if (due) R.string.habit_scheduled_today else R.string.habit_not_today)
-                                else stringResource(if (due) R.string.habit_scheduled_date else R.string.habit_not_date,
-                                    today.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale)))
-                            Text(heading, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(vertical = 8.dp))
+                        val section = if (uiState.selectedTab == 0 && !uiState.isReorderMode) group(habit to logs) else -1
+                        if (index == 0 && section > 0 && showAll) TextButton(onClick = { pendingExpanded = !pendingExpanded }) {
+                            Text(stringResource(R.string.habit_pending_group, 0))
                         }
+                        if (section >= 0 && (index == 0 || section != group(localList[index - 1]))) {
+                            when (section) {
+                                0 -> if (showAll) TextButton(onClick = { pendingExpanded = !pendingExpanded }) {
+                                    Text(stringResource(R.string.habit_pending_group, localList.count { group(it) == 0 && !excepted(it) }))
+                                }
+                                1 -> TextButton(onClick = { completedExpanded = !completedExpanded }) {
+                                    Text(stringResource(R.string.habit_completed_group, localList.count { group(it) == 1 }))
+                                }
+                                2 -> {
+                                    if (localList.none { group(it) == 1 }) TextButton(onClick = { completedExpanded = !completedExpanded }) {
+                                        Text(stringResource(R.string.habit_completed_group, 0))
+                                    }
+                                    Text(stringResource(R.string.habit_not_today), style = MaterialTheme.typography.titleSmall)
+                                }
+                            }
+                        }
+                        if (showAll && pendingExpanded && section == 0 && excepted(habit to logs) &&
+                            (index == 0 || group(localList[index - 1]) != 0 || !excepted(localList[index - 1]))) {
+                            Text(stringResource(R.string.habit_event_group), style = MaterialTheme.typography.titleSmall)
+                        }
+                        val sectionVisible = section < 0 || section == 2 || (section == 0 && (!showAll || pendingExpanded)) || (section == 1 && completedExpanded)
                         val isDragged = index == dragDropState.draggedIndex
                         val translationY = if (isDragged) dragDropState.dragOffset else 0f
 
-                        Box(
+                        if (sectionVisible) Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
@@ -287,6 +344,7 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                                 }
                                 .zIndex(if (isDragged) 1f else 0f)
                         ) {
+                            Column {
                             HabitRow(
                                 habit = habit,
                                 logs = logs,
@@ -300,10 +358,30 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                                 readOnly = uiState.selectedTab == 0 && showAll && !due && !uiState.isReorderMode,
                                 isDueOnDate = { date -> habitDue(habit, date, uiState.actualToday, habitHistory) },
                                 isReorderMode = uiState.isReorderMode,
-                                onDayClick = { date -> if (java.time.YearMonth.from(date) < java.time.YearMonth.from(uiState.actualToday)) pendingDay = habit to date else viewModel.toggleDay(habit, date) },
+                                activeFocus = habit.id == activeFocusHabitId,
+                                exceptionToday = excepted(habit to logs) && section != 1,
+                                events = events,
+                                eventHistory = habitHistory,
+                                onEventInfo = { eventInfo = habit to it },
+                                onDayClick = { date ->
+                                    if (java.time.YearMonth.from(date) < java.time.YearMonth.from(uiState.actualToday)) pendingDay = habit to date
+                                    else if (date == uiState.actualToday) {
+                                        val old = logs.filter { it.date == date }.maxByOrNull { it.id }
+                                        val alreadyComplete = old?.let { it.completed || (habit.id != activeFocusHabitId && HabitScheduleLogic.isLogComplete(it)) } == true
+                                        viewModel.toggleToday(habit, date, old == null || (!alreadyComplete && old.value >= 0))
+                                    } else viewModel.toggleDay(habit, date)
+                                },
                                 onMenuClick = { selectedHabitForMenu = habit }
                             )
+                            if (habit.id in pendingMoves) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.habit_just_completed), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(enabled = habit.id in undoReady, onClick = { viewModel.undoCompletion(habit.id) }) { Text(stringResource(R.string.habit_undo)) }
+                            }
+                            }
                         }
+                    }
+                    if (uiState.selectedTab == 0 && !uiState.isReorderMode && localList.none { group(it) == 1 || group(it) == 2 }) {
+                        item { TextButton(onClick = { completedExpanded = !completedExpanded }) { Text(stringResource(R.string.habit_completed_group, 0)) } }
                     }
                 }
             }
@@ -409,16 +487,48 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
 
     if (calendarHabitData != null) {
         val calendarLogs by viewModel.observeHabitLogs(calendarHabitData!!.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        val calendarHabit = calendarHabitData!!
+        val calendarDue: (LocalDate) -> Boolean = { date ->
+            habitDue(calendarHabit, date, uiState.actualToday, uiState.history) ||
+                (calendarOpeningDate != null && date < uiState.actualToday &&
+                    (!calendarHabit.creationDateKnown || date.toEpochDay() >= calendarHabit.createdEpochDay) &&
+                    uiState.history.none { it.habitId == calendarHabit.id && it.effectiveFrom <= date } &&
+                    HabitProgressRules.isDue(calendarHabit, date, HabitProgressRules.version(calendarHabit, date)))
+        }
         FullScreenCalendarDialog(
             habit = calendarHabitData!!,
             logs = calendarLogs,
-            isDueOnDate = { date -> habitDue(calendarHabitData!!, date, uiState.actualToday, uiState.history) },
-            onDismiss = { calendarHabitData = null },
+            initialDate = calendarOpeningDate,
+            events = events,
+            history = uiState.history,
+            onManageEvents = { date -> eventOpeningDate = date; showEvents = true },
+            pendingUndo = calendarHabitData!!.id in pendingMoves,
+            undoEnabled = calendarHabitData!!.id in undoReady,
+            onUndo = { calendarHabitData?.id?.let(viewModel::undoCompletion) },
+            isDueOnDate = calendarDue,
+            onDismiss = { calendarHabitData = null; calendarOpeningDate = null },
             onDayClick = { date -> calendarHabitData?.let {
-                if (habitDue(it, date, uiState.actualToday, uiState.history)) viewModel.toggleDay(it, date)
+                val recorded = calendarLogs.any { row -> row.date == date && (row.completed || row.value != 0 || row.durationMs != 0L || row.checklistState.values.any { checked -> checked }) }
+                if (calendarDue(date) || recorded) {
+                    if (date == uiState.actualToday) {
+                        val old = calendarLogs.filter { row -> row.date == date }.maxByOrNull { row -> row.id }
+                        val complete = old?.let { row -> row.completed || (it.id != activeFocusHabitId && HabitScheduleLogic.isLogComplete(row)) } == true
+                        viewModel.toggleToday(it, date, old == null || (!complete && old.value >= 0))
+                    } else viewModel.toggleDay(it, date)
+                }
             } }
         )
     }
+
+    if (showEvents) HabitEventsDialog(events = eventOpeningDate?.let { day -> events.filter { day in it.dates } } ?: events,
+        habits = uiState.activeHabits.map { it.first }, affectedHabits = (uiState.activeHabits + uiState.archivedHabits).map { it.first },
+        history = uiState.history, initialDate = eventOpeningDate,
+        onDismiss = { showEvents = false; eventOpeningDate = null }, onSave = { viewModel.saveEvent(it) }, onDelete = { viewModel.deleteEvent(it) })
+    eventInfo?.let { (habit, date) -> AlertDialog(onDismissRequest = { eventInfo = null }, title = { Text("Eventos · $date") },
+        text = { Column { HabitEventRules.visible(events, date).forEach { event ->
+            Text("${event.name} · ${if (HabitEventRules.applies(event, habit, date, uiState.history)) "aplicado" else "no aplicado"}")
+        } } }, confirmButton = { TextButton(onClick = { eventInfo = null; eventOpeningDate = date; showEvents = true }) { Text("Gestionar") } },
+        dismissButton = { TextButton(onClick = { eventInfo = null }) { Text("Cerrar") } }) }
 
     selectedHabitForMenu?.let { habit ->
         val streakInfo by viewModel.observeStreak(habit.id).collectAsStateWithLifecycle(initialValue = StreakInfo(0, 0))
@@ -443,6 +553,7 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                 selectedHabitForMenu = null
             },
             onCalendarClick = {
+                calendarOpeningDate = null
                 calendarHabitData = habit
                 selectedHabitForMenu = null
             },
@@ -478,6 +589,7 @@ internal fun habitDue(habit: Habit, day: LocalDate, actualToday: LocalDate, hist
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun HabitRow(
     habit: Habit,
     logs: List<HabitLog>,
@@ -487,6 +599,11 @@ fun HabitRow(
     today: LocalDate = LocalDate.now(),
     todayTargetMs: Long? = null,
     readOnly: Boolean = false,
+    activeFocus: Boolean = false,
+    exceptionToday: Boolean = false,
+    events: List<HabitEvent> = emptyList(),
+    eventHistory: List<HabitScheduleVersion> = emptyList(),
+    onEventInfo: (LocalDate) -> Unit = {},
     isDueOnDate: (LocalDate) -> Boolean = { HabitScheduleLogic.isDueOnDate(habit, it) },
 ) {
     val last7Days = remember(today) { (0..6).map { today.minusDays(it.toLong()) }.reversed() }
@@ -509,6 +626,8 @@ fun HabitRow(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
+                    if (exceptionToday) Text(stringResource(R.string.habit_event_exempted),
+                        style = MaterialTheme.typography.labelMedium, color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF91B7FF) else Color(0xFF225AB0))
                     if (todayTargetMs != null && todayTargetMs > 0) {
                         val done = logs.filter { it.date == today }.maxByOrNull { it.id }?.durationMs?.coerceAtLeast(0) ?: 0L
                         val number = java.text.NumberFormat.getNumberInstance(LocalConfiguration.current.locales[0]).apply { maximumFractionDigits = 2 }
@@ -560,14 +679,19 @@ fun HabitRow(
                 HabitWeekGrid { index ->
                         val date = last7Days[index]
                         val isToday = date == today
-                        val log = logs.find { it.date == date }
+                        val log = logs.filter { it.date == date }.maxByOrNull { it.id }
                         val isDue = isDueOnDate(date)
+                        val dayEvents = HabitEventRules.visible(events, date)
+                        val exempt = HabitEventRules.excepted(dayEvents, habit, date, eventHistory)
+                        val blank = log == null || (!log.completed && log.value == 0 && log.durationMs == 0L && log.checklistState.values.none { it })
+                        val eventBlue = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF91B7FF) else Color(0xFF225AB0)
 
                         val (backgroundColor, textColor) = when {
-                            !isDue -> Color.LightGray.copy(alpha = 0.3f) to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            log?.let { com.trackermaster.core.domain.HabitScheduleLogic.isLogComplete(it) } == true -> Color.Green to Color.Black
+                            log?.let { com.trackermaster.core.domain.HabitScheduleLogic.isLogComplete(it) && !(activeFocus && date == today && !it.completed) } == true -> Color.Green to Color.Black
                             log != null && log.value < 0 -> Color.Red to Color.White
                             log != null && (log.value > 0 || log.durationMs > 0 || log.checklistState.values.any { it }) -> Color(0xFFFF9800) to Color.Black
+                            !isDue -> Color.LightGray.copy(alpha = 0.3f) to MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            exempt && blank -> eventBlue to if (eventBlue.luminance() > 0.5f) Color.Black else Color.White
                             isToday -> Color.Yellow to Color.Black
                             else -> Color.White to Color.Black
                         }
@@ -578,7 +702,10 @@ fun HabitRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .then(if (isDue && !readOnly) Modifier.clickable { onDayClick(date) } else Modifier)
+                                .semantics { contentDescription = "$date${if (exempt && blank) ", exceptuado por evento" else if (dayEvents.isNotEmpty()) ", con evento" else ""}" }
+                                .then(if ((isDue && !readOnly) || dayEvents.isNotEmpty()) Modifier.combinedClickable(
+                                    onClick = { if (isDue && !readOnly) onDayClick(date) else if (dayEvents.isNotEmpty()) onEventInfo(date) },
+                                    onLongClick = { if (dayEvents.isNotEmpty()) onEventInfo(date) }) else Modifier)
                                 .padding(vertical = 2.dp)
                         ) {
                             Box(
@@ -593,6 +720,9 @@ fun HabitRow(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = textColor
                                 )
+                                if (dayEvents.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).size(10.dp)
+                                    .background(eventBlue, CircleShape).border(1.dp, textColor, CircleShape)
+                                    .clickable { onEventInfo(date) })
                             }
                         }
                 }
@@ -648,6 +778,7 @@ fun HabitBottomSheet(
                         "NO_PROGRESS" -> stringResource(R.string.dynamic_reason_no_progress)
                         "PARTIAL" -> stringResource(R.string.dynamic_reason_partial)
                         "COMPLETE" -> stringResource(R.string.dynamic_reason_complete)
+                        "EXEMPTED" -> stringResource(R.string.dynamic_reason_exempted)
                         else -> ""
                     }
                     val message = when {

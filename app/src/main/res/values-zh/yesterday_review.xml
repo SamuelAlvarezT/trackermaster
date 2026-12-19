@@ -1,0 +1,7 @@
+<resources>
+    <string name="yesterday_review_title">昨日回顾</string>
+    <plurals name="yesterday_review_count">
+        <item quantity="one">%d 个习惯尚未记录</item>
+        <item quantity="other">%d 个习惯尚未记录</item>
+    </plurals>
+</resources>

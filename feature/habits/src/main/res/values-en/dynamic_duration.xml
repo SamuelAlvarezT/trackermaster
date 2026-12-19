@@ -12,4 +12,5 @@
     <string name="dynamic_reason_no_progress">no progress</string>
     <string name="dynamic_reason_partial">partial progress</string>
     <string name="dynamic_reason_complete">goal completed</string>
+    <string name="dynamic_reason_exempted">day exempted by an event</string>
 </resources>

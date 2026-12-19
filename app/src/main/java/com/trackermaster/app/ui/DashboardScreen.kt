@@ -12,7 +12,6 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
@@ -62,6 +61,7 @@ class DashboardViewModel @Inject constructor(
     moneyPreferencesRepo: MoneyPreferencesRepository,
     habitRepository: com.trackermaster.core.data.repository.HabitRepository,
     private val lifeRepository: com.trackermaster.core.data.insights.LifeRepository,
+    val sleep: com.trackermaster.core.data.insights.SleepHistory,
 ) : ViewModel() {
     fun daySummary(day: LocalDate)=lifeRepository.daySummary(day)
     val pendingHabits=habitRepository.observePendingHabits().map { PendingHabitsUiState(loading=false,habits=it) }
@@ -69,10 +69,6 @@ class DashboardViewModel @Inject constructor(
         .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),PendingHabitsUiState())
     val unrecordedDays = habitRepository.observeUnrecordedDays().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val summary = repo.observeSummary().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DashboardSummary(0, 0, null, 0.0, 0, 0))
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val todayPlan = habitRepository.observeDay().flatMapLatest { day ->
-        combine(habitRepository.observeTodayHabits(day), taskRepo.observeTasks()) { habits, tasks -> buildTodayPlan(day, habits, tasks) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val pendingTasksCount = taskRepo.observeTasks().map { list -> list.count { !it.completed } }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val moneyPreferences = moneyPreferencesRepo.preferences.catch { emit(MoneyPreferences(hideAmounts = true)) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, MoneyPreferences(hideAmounts = true))
@@ -86,14 +82,17 @@ fun DashboardScreen(
     vm: DashboardViewModel = hiltViewModel(),
 ) {
     val summary by vm.summary.collectAsStateWithLifecycle()
+    val nights by vm.sleep.nights.collectAsStateWithLifecycle()
     val pendingTasks by vm.pendingTasksCount.collectAsStateWithLifecycle()
-    val todayPlan by vm.todayPlan.collectAsStateWithLifecycle()
     val unrecordedDays by vm.unrecordedDays.collectAsStateWithLifecycle()
     val pendingHabits by vm.pendingHabits.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val moneyPreferences by vm.moneyPreferences.collectAsStateWithLifecycle()
     val moneyLocale = remember(settings.localeTag) { java.util.Locale.forLanguageTag(settings.localeTag) }
     val context = LocalContext.current
+    val sleepCard: @Composable () -> Unit = {
+        SleepCard(nights[LocalDate.now()], vm.sleep, onNavigate)
+    }
     val configuration = LocalConfiguration.current
     val moneyContext = remember(context, configuration, moneyLocale) {
         context.createConfigurationContext(android.content.res.Configuration(configuration).apply { setLocale(moneyLocale) })
@@ -127,21 +126,19 @@ fun DashboardScreen(
             ModernDashboardContent(
                 summary = summary,
                 pendingTasks = pendingTasks,
-                todayPlan = todayPlan,
                 pendingHabits = pendingHabits,
                 yesterdayUnrecorded = unrecordedDays.count { it.date == LocalDate.now().minusDays(1) },
                 moneyBalance = moneyBalance,
+                sleepCard = sleepCard,
                 onNavigate = onNavigate,
                 modifier = Modifier.padding(pad),
             )
             return@Scaffold
         }
         LazyColumn(Modifier.padding(pad).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { sleepCard() }
             item { Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyLarge) }
             item { Text(stringResource(com.trackermaster.core.ui.R.string.p8_today),style=MaterialTheme.typography.titleMedium) }
-            item { TodayPlanCard(todayPlan,
-                onHabit = { id -> onNavigate("${Routes.Habits.route}?habitId=$id") },
-                onTask = { id -> onNavigate("${Routes.Tasks.route}?taskId=$id") }) }
             item { val count = unrecordedDays.count { it.date == LocalDate.now().minusDays(1) }
                 TrackerCard(title = stringResource(R.string.yesterday_review_title), subtitle = androidx.compose.ui.res.pluralStringResource(R.plurals.yesterday_review_count, count, count), onClick = { onNavigate("unrecorded") }) }
             item { PendingHabitsCard(pendingHabits,{ id -> onNavigate("${Routes.Habits.route}?habitId=$id") }) }
@@ -150,16 +147,6 @@ fun DashboardScreen(
                     title = stringResource(R.string.tracker_habits),
                     subtitle = "${summary.habitsCompletedToday}/${summary.habitsDueToday} · ${habitTimeLabel(summary)}",
                     onClick = { onNavigate(Routes.Habits.route) },
-                )
-            }
-            item {
-                val moodSubtitle = summary.latestMoodLevel?.let { level ->
-                    stringResource(R.string.mood_level, level)
-                } ?: stringResource(R.string.mood_log_prompt)
-                TrackerCard(
-                    title = stringResource(R.string.tracker_mood),
-                    subtitle = moodSubtitle,
-                    onClick = { onNavigate(Routes.Journal.route) },
                 )
             }
             item {
@@ -197,13 +184,40 @@ fun DashboardScreen(
 }
 
 @Composable
+private fun SleepCard(estimate: com.trackermaster.core.data.insights.SleepEstimate?,
+                      history: com.trackermaster.core.data.insights.SleepHistory, onNavigate: (String) -> Unit) {
+    val context = LocalContext.current
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Horas dormidas anoche", style = MaterialTheme.typography.titleMedium)
+            if (estimate != null) {
+                val minutes = ((estimate.firstUnlock - estimate.lastScreenOff) / 60_000).toInt()
+                Text("${minutes / 60} h ${minutes % 60} min", style = MaterialTheme.typography.headlineSmall)
+                LinearProgressIndicator(progress = { (estimate.hours / 11.0).toFloat().coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth())
+                val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(java.time.ZoneId.systemDefault())
+                val off = formatter.format(java.time.Instant.ofEpochMilli(estimate.lastScreenOff))
+                val unlock = formatter.format(java.time.Instant.ofEpochMilli(estimate.firstUnlock))
+                Text("Estimación por uso del teléfono · $off a $unlock", style = MaterialTheme.typography.bodySmall)
+            } else Text(if (history.available) "Sin datos suficientes de 22:00 a 09:00" else "Disponible desde Android 9")
+            Row {
+                if (history.available && !history.hasAccess()) TextButton({
+                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                }) { Text("Activar acceso de uso") }
+                TextButton({ onNavigate("sleep_insights") }) { Text("Ver historial") }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ModernDashboardContent(
     summary: DashboardSummary,
     pendingTasks: Int,
-    todayPlan: TodayPlan?,
     pendingHabits: PendingHabitsUiState,
     yesterdayUnrecorded: Int,
     moneyBalance: String,
+    sleepCard: @Composable () -> Unit,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -212,8 +226,6 @@ private fun ModernDashboardContent(
     } else {
         summary.habitsCompletedToday.toFloat() / summary.habitsDueToday.toFloat()
     }.coerceIn(0f, 1f)
-    val moodText = summary.latestMoodLevel?.let { stringResource(R.string.mood_level, it) }
-        ?: stringResource(R.string.mood_log_prompt)
 
     LazyColumn(
         modifier = modifier
@@ -253,18 +265,13 @@ private fun ModernDashboardContent(
             }
         }
         item { Text(stringResource(com.trackermaster.core.ui.R.string.p8_today), style = MaterialTheme.typography.titleMedium) }
-        item { TodayPlanCard(todayPlan,
-            onHabit = { id -> onNavigate("${Routes.Habits.route}?habitId=$id") },
-            onTask = { id -> onNavigate("${Routes.Tasks.route}?taskId=$id") }) }
+        item { sleepCard() }
         item { TrackerCard(title = stringResource(R.string.yesterday_review_title), subtitle = androidx.compose.ui.res.pluralStringResource(R.plurals.yesterday_review_count, yesterdayUnrecorded, yesterdayUnrecorded), onClick = { onNavigate("unrecorded") }) }
         item { PendingHabitsCard(pendingHabits,{ id -> onNavigate("${Routes.Habits.route}?habitId=$id") }) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ModernNavCard(Icons.Default.CheckCircle, stringResource(R.string.tracker_habits), "${summary.habitsCompletedToday}/${summary.habitsDueToday} · ${habitTimeLabel(summary)}", Color(0xFF2E7D32)) {
                     onNavigate(Routes.Habits.route)
-                }
-                ModernNavCard(Icons.Default.Mood, stringResource(R.string.tracker_mood), moodText, Color(0xFFAD1457)) {
-                    onNavigate(Routes.Journal.route)
                 }
                 ModernNavCard(Icons.Default.Payments, stringResource(R.string.tracker_expense), moneyBalance, Color(0xFF00695C)) {
                     onNavigate(Routes.Expense.route)

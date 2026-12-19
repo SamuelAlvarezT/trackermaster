@@ -33,10 +33,27 @@ class SettingsViewModel @Inject constructor(
     private val repo: SettingsRepository,
     private val backupManager: BackupManager,
     val cloudSync: com.trackermaster.core.data.sync.CloudSyncManager,
+    private val geminiKey: com.trackermaster.core.data.insights.LifeApiKey,
+    private val taskAssistant: com.trackermaster.core.data.insights.TaskAssistant,
 ) : ViewModel() {
     val settings = repo.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.trackermaster.core.domain.model.AppSettings())
     fun cloudSignIn(context: android.content.Context) = viewModelScope.launch { cloudSync.signIn(context) }
     fun cloudSignOut(context: android.content.Context) = viewModelScope.launch { cloudSync.signOut(context) }
+    val geminiConfigured = geminiKey.isConfigured
+    val geminiTasks = taskAssistant.enabled
+    val geminiError = MutableStateFlow(false)
+    fun saveGemini(key: String, enableTasks: Boolean) = viewModelScope.launch {
+        geminiError.value = false
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { geminiKey.save(key) }
+            taskAssistant.setEnabled(key.isNotBlank() && enableTasks)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            geminiError.value = true
+        }
+    }
+    fun enableGeminiTasks(enabled: Boolean) { taskAssistant.setEnabled(enabled && geminiConfigured.value) }
 
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { repo.setTheme(mode) }
     fun setAccent(i: Int) = viewModelScope.launch { repo.setAccent(i) }
@@ -117,6 +134,7 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
         if (uri != null) vm.importBackupFrom(uri)
     }
     LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { GeminiSettingsSection(vm) }
         item { UnlockSettingsSection() }
         item { MoneyWidgetSettingsSection() }
         item { Text("TrackMaster en PC", style = MaterialTheme.typography.titleMedium) }

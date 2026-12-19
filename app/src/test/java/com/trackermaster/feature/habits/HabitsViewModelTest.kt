@@ -34,6 +34,9 @@ class HabitsViewModelTest {
         // Setup mock flows
         `when`(mockRepo.observeActiveHabits()).thenReturn(MutableStateFlow(emptyList()))
         `when`(mockRepo.observeAchievements()).thenReturn(MutableStateFlow(emptyList()))
+        `when`(mockRepo.observeEvents()).thenReturn(MutableStateFlow(emptyList()))
+        `when`(mockRepo.observeActiveFocusHabitId()).thenReturn(MutableStateFlow(null))
+        `when`(mockRepo.observeScheduleHistory()).thenReturn(MutableStateFlow(emptyList()))
         // we use any() for date matching or just return empty flows
         `when`(mockRepo.observeActiveHabitsWithLogs(org.mockito.kotlin.any())).thenReturn(MutableStateFlow(emptyList()))
         `when`(mockRepo.observeArchivedHabitsWithLogs(org.mockito.kotlin.any())).thenReturn(MutableStateFlow(emptyList()))

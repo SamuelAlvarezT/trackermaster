@@ -14,6 +14,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.trackermaster.core.data.R
@@ -43,6 +44,7 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
     @Volatile private var retryAfter = 0L
     private var retryDelay = 5_000L
     private var nextCommandCheck = 0L
+    private var nextTaskCheck = 0L
     private val owner = context.getString(R.string.cloud_owner_uid)
     private val writerKey = context.getString(R.string.cloud_writer_key)
     private val clientId = context.getString(R.string.cloud_web_client_id)
@@ -68,6 +70,14 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
     private val mutableStatus = MutableStateFlow(CloudStatus(configured = configured))
     val status: StateFlow<CloudStatus> = mutableStatus
 
+    internal fun plannerEntries(): com.google.firebase.firestore.CollectionReference {
+        check(configured && auth.currentUser?.uid == owner)
+        val identity = store.identity()
+        check(identity.ownerUid == owner && identity.lastCompletedAt > 0)
+        return firestore.collection("users").document(owner).collection("plans")
+            .document(identity.datasetId).collection("entries")
+    }
+
     fun foreground(active: Boolean) {
         if (!active) {
             foregroundJob?.cancel(); foregroundJob = null
@@ -90,6 +100,10 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
                     }
                     if (configured && auth.currentUser?.uid == owner && System.currentTimeMillis() >= retryAfter) {
                         sync()
+                        if (System.currentTimeMillis() >= nextTaskCheck) {
+                            nextTaskCheck = System.currentTimeMillis() + 30_000L
+                            receiveTasks()
+                        }
                         if (System.currentTimeMillis() >= nextCommandCheck) {
                             receiveCommands()
                             nextCommandCheck = System.currentTimeMillis() + 300_000L
@@ -132,7 +146,8 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* Firebase session has already ended. */ }
     }
-    fun retry() { retryAfter = 0; mutableStatus.value = mutableStatus.value.copy(error = null) }
+    @Volatile private var nextTimerUpload = 0L
+    fun retry() { retryAfter = 0; nextTimerUpload = 0; mutableStatus.value = mutableStatus.value.copy(error = null) }
     suspend fun prepareRestore() {
         foregroundJob?.cancelAndJoin()
         foregroundJob = null
@@ -145,13 +160,68 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
         mutableStatus.value = mutableStatus.value.copy(pending = store.pendingCount(),
             lastCompletedAt = identity.lastCompletedAt, signedIn = configured && auth.currentUser?.uid == owner)
     }
+    private fun failurePhase(failure: Exception): String = when ((failure as? FirebaseFirestoreException)?.code) {
+        FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> "quota"
+        FirebaseFirestoreException.Code.PERMISSION_DENIED -> "denied"
+        FirebaseFirestoreException.Code.UNAVAILABLE, FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> "unavailable"
+        else -> if (failure is TimeoutCancellationException) "unavailable" else "retrying"
+    }
+
     private fun failed(failure: Exception) {
         // Do not display raw SDK messages: they can contain request details.
-        val error = if (failure is IllegalStateException) failure.message
-            else "No se pudo sincronizar. Revisa conexión, cuenta, permisos o cuota de Firebase."
+        val error = when (failurePhase(failure)) {
+            "quota" -> "Firebase indicó que se agotó una cuota o un límite de uso. Revisa los límites del proyecto."
+            "denied" -> "Firebase rechazó el envío. Revisa la cuenta y las reglas publicadas."
+            "unavailable" -> "Firebase no respondió a tiempo. TrackMaster reintentará con conexión."
+            else -> if (failure is IllegalStateException) failure.message
+                else "No se pudo sincronizar. TrackMaster reintentará el envío."
+        }
         mutableStatus.value = mutableStatus.value.copy(syncing = false, error = error)
         retryAfter = System.currentTimeMillis() + retryDelay
         retryDelay = (retryDelay * 2).coerceAtMost(300_000)
+    }
+
+    // Progress is informational. Older rules or a network failure must not stop the upload.
+    private suspend fun reportProgress(phase: String, pending: Int) {
+        try {
+            withTimeoutOrNull(3_000) {
+                val user = firestore.collection("users").document(owner)
+                val token = UUID.randomUUID().toString()
+                val batch = firestore.batch()
+                batch.set(user.collection("writerProof").document(token),
+                    mapOf("key" to writerKey, "at" to FieldValue.serverTimestamp()))
+                batch.set(user.collection("meta").document("progress"), mapOf(
+                    "pending" to pending, "phase" to phase, "writeToken" to token,
+                    "updatedAt" to FieldValue.serverTimestamp()))
+                batch.commit().await()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: FirebaseFirestoreException) {
+            // Android retains the local status even when Firestore cannot receive it.
+        }
+    }
+
+    private suspend fun receiveTasks() = mutex.withLock {
+        if (auth.currentUser?.uid != owner) return@withLock
+        val user = firestore.collection("users").document(owner)
+        val requests = user.collection("plans").document(store.identity().datasetId).collection("requests")
+        val page = try {
+            withTimeout(15_000) { requests.whereEqualTo("status", "queued").limit(20).get().await() }
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) return@withLock
+            throw e
+        }
+        for (request in page.documents) {
+            val result = store.applyTaskRequest(request.id, request.getString("action").orEmpty(),
+                request.getString("activity").orEmpty(), request.getString("title").orEmpty(),
+                request.getLong("revision") ?: -1L)
+            val token = UUID.randomUUID().toString()
+            val batch = firestore.batch()
+            batch.set(user.collection("writerProof").document(token), mapOf("key" to writerKey, "at" to FieldValue.serverTimestamp()))
+            batch.update(request.reference, mapOf("status" to result, "writeToken" to token))
+            withTimeout(30_000) { batch.commit().await() }
+        }
     }
 
     private suspend fun receiveCommands() = mutex.withLock {
@@ -180,14 +250,15 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
         store.bindOwner(owner)
         val identity = store.identity()
         if (store.pendingCount() == 0 && identity.lastCompletedAt != 0L && System.currentTimeMillis() - identity.lastCompletedAt < 21_600_000L) return@withLock
+        if (identity.lastCompletedAt != 0L && android.os.SystemClock.elapsedRealtime() < nextTimerUpload && store.onlyTimerUpdates()) return@withLock
         mutableStatus.value = mutableStatus.value.copy(syncing = true, error = null)
         try {
             val user = firestore.collection("users").document(owner)
             val dataset = user.collection("datasets").document(identity.datasetId)
+            var lastReport = android.os.SystemClock.elapsedRealtime()
+            reportProgress("uploading", store.pendingCount())
             while (currentCoroutineContext().isActive) {
-                // Each enabled habit adds a getAfter() dependency for its policy update.
-                // Ten source records keep the batch below Firestore's 20 access-call limit.
-                val records = store.pending().take(10)
+                val records = store.uploadPage()
                 if (records.isEmpty()) break
                 val batch = firestore.batch()
                 val writeToken = UUID.randomUUID().toString()
@@ -223,9 +294,18 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
                 }
                 withTimeout(30_000) { batch.commit().await() }
                 store.acknowledge(records)
+                if (records.any { it.kind == "focus_sessions" }) {
+                    nextTimerUpload = android.os.SystemClock.elapsedRealtime() + 60_000L
+                }
                 refresh()
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastReport >= 30_000) {
+                    reportProgress("uploading", mutableStatus.value.pending)
+                    lastReport = now
+                }
             }
             currentCoroutineContext().ensureActive()
+            reportProgress("publishing", store.pendingCount())
             // Publish the dataset only after its initial upload has completed.
             val finalBatch = firestore.batch()
             val finalToken = UUID.randomUUID().toString()
@@ -239,6 +319,16 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
             if (store.pendingCount() == 0) store.complete(System.currentTimeMillis())
             retryDelay = 5_000; retryAfter = 0
             refresh()
+            val remaining = mutableStatus.value.pending
+            reportProgress(if (remaining == 0) "complete" else "uploading", remaining)
+        } catch (timeout: TimeoutCancellationException) {
+            reportProgress(failurePhase(timeout), store.pendingCount())
+            throw timeout
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            reportProgress(failurePhase(failure), store.pendingCount())
+            throw failure
         } finally { mutableStatus.value = mutableStatus.value.copy(syncing = false) }
     }
 }

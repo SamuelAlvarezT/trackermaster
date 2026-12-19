@@ -195,11 +195,17 @@ data class Task(
     val completedAtEpoch: Long? = null,
     val cancelledAtEpoch: Long? = null,
     val archived: Boolean = false,
+    val plannedTimeMinutes: Int? = null,
+    val priority: String = "",
+    val project: String = "",
+    val area: String = "",
+    val estimatedMinutes: Int? = null,
 )
 
 data class SubTask(
     val title: String,
     val completed: Boolean = false,
+    val generated: Boolean = false,
 )
 
 data class StreakInfo(

@@ -12,4 +12,5 @@
     <string name="dynamic_reason_no_progress">sin progreso</string>
     <string name="dynamic_reason_partial">progreso parcial</string>
     <string name="dynamic_reason_complete">meta completada</string>
+    <string name="dynamic_reason_exempted">día exceptuado por evento</string>
 </resources>

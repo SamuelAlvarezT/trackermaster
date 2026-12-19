@@ -6,6 +6,8 @@ import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.trackermaster.core.data.mapper.toDomain
 import com.trackermaster.core.database.TrackermasterDatabase
+import com.trackermaster.core.database.HabitEventEntity
+import com.trackermaster.core.database.HabitEventDateEntity
 import com.trackermaster.core.database.entity.HabitEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -59,5 +61,40 @@ class HabitDynamicTargetsTest {
         db.withTransaction { targets.ensureInTransaction(habit, first.plusDays(4)) }
         assertEquals(listOf(30L,23L,25L),db.habitDynamicGoalDao().forHabit(id).map { it.targetMinutes })
         assertNull(db.habitLogDao().getForDate(id,epoch(first.plusDays(3))))
+    }
+    @Test fun eventOnIncompleteDayDoesNotReduceNextTarget() = runTest {
+        val id = db.habitDao().insert(HabitEntity(name="Dynamic",progressType="TIMER",scheduleType="DAILY",colorArgb=0,
+            targetDurationMs=1_800_000,dynamicDurationEnabled=true,dynamicInitialMinutes=30,
+            dynamicMinimumMinutes=1,dynamicMaximumMinutes=60,dynamicStartEpochDay=first.toEpochDay()))
+        val event = db.journalEventsDao().saveEvent(HabitEventEntity(name="Exam"))
+        db.journalEventsDao().saveDates(listOf(HabitEventDateEntity(event,first.toEpochDay())))
+        val habit = db.habitDao().getById(id)!!.toDomain()
+        db.withTransaction { targets.ensureInTransaction(habit,first.plusDays(1)) }
+        assertEquals(listOf(30L,30L),db.habitDynamicGoalDao().forHabit(id).map { it.targetMinutes })
+        assertEquals("EXEMPTED",db.habitDynamicGoalDao().forHabit(id).last().reason)
+    }
+    @Test fun addingAndRemovingEventReevaluatesUntouchedTodayWithoutChangingPast() = runTest {
+        val id = db.habitDao().insert(HabitEntity(name="Dynamic",progressType="TIMER",scheduleType="DAILY",colorArgb=0,
+            targetDurationMs=1_800_000,dynamicDurationEnabled=true,dynamicInitialMinutes=30,
+            dynamicMinimumMinutes=1,dynamicMaximumMinutes=60,dynamicStartEpochDay=first.toEpochDay()))
+        val habit = db.habitDao().getById(id)!!.toDomain()
+        val today = first.plusDays(1)
+        db.withTransaction { targets.ensureInTransaction(habit,today) }
+        assertEquals(listOf(30L,23L),db.habitDynamicGoalDao().forHabit(id).map { it.targetMinutes })
+        val event = db.journalEventsDao().saveEvent(HabitEventEntity(name="Exam"))
+        db.journalEventsDao().saveDates(listOf(HabitEventDateEntity(event,first.toEpochDay())))
+        db.withTransaction { targets.reconcileTodayInTransaction(today) }
+        assertEquals(listOf(30L,30L),db.habitDynamicGoalDao().forHabit(id).map { it.targetMinutes })
+        assertEquals(1_800_000L,db.habitLogDao().getForDate(id,epoch(today))!!.targetDurationMsAtLog)
+        db.journalEventsDao().deleteDates(event); db.journalEventsDao().deleteEvent(event)
+        db.withTransaction { targets.reconcileTodayInTransaction(today) }
+        assertEquals(listOf(30L,23L),db.habitDynamicGoalDao().forHabit(id).map { it.targetMinutes })
+        val logged=db.habitLogDao().getForDate(id,epoch(today))!!
+        db.habitLogDao().update(logged.copy(durationMs=60_000L))
+        val newEvent=db.journalEventsDao().saveEvent(HabitEventEntity(name="Trip"))
+        db.journalEventsDao().saveDates(listOf(HabitEventDateEntity(newEvent,first.toEpochDay())))
+        db.withTransaction { targets.reconcileTodayInTransaction(today) }
+        assertEquals(60_000L,db.habitLogDao().getForDate(id,epoch(today))!!.durationMs)
+        assertEquals(23L,db.habitDynamicGoalDao().forHabit(id).last().targetMinutes)
     }
 }

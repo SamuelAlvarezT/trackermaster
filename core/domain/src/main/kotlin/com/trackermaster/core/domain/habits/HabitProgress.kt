@@ -26,7 +26,7 @@ data class PendingHabit(
     val includesProvisionalToday: Boolean get() = todayDeficit > 0.0
 }
 
-data class UnrecordedHabitDay(val habit: Habit, val date: LocalDate)
+data class UnrecordedHabitDay(val habit: Habit, val date: LocalDate, val excepted: Boolean = false)
 
 object HabitProgressRules {
     fun version(habit: Habit, from: LocalDate) = HabitScheduleVersion(habit.id, from,
@@ -56,10 +56,11 @@ object HabitProgressRules {
                 (log.checklistSizeAtLog ?: version.checklistSize).coerceAtLeast(1)
             ProgressType.CHECKBOX -> 0.0
         }
-        return ratio.coerceIn(0.0, 1.0)
+        val bounded = ratio.coerceIn(0.0, 1.0)
+        return if (log.completionSource == "manual_uncomplete") bounded.coerceAtMost(0.999999) else bounded
     }
 
-    fun unrecordedDays(habits: List<Habit>, logs: List<HabitLog>, history: List<HabitScheduleVersion>, today: LocalDate): List<UnrecordedHabitDay> {
+    fun unrecordedDays(habits: List<Habit>, logs: List<HabitLog>, history: List<HabitScheduleVersion>, today: LocalDate, events: List<HabitEvent> = emptyList()): List<UnrecordedHabitDay> {
         val logsByHabit = logs.groupBy { it.habitId }
         val historyByHabit = history.groupBy { it.habitId }
         return habits.filterNot { it.archived }.flatMap { habit ->
@@ -78,7 +79,8 @@ object HabitProgressRules {
                     }
                     val log = byDate[date]
                     val blank = log == null || (!log.completed && log.value == 0 && log.durationMs == 0L && log.checklistState.values.none { it })
-                    if (blank && isDue(habit, date, activeVersion ?: version(habit, date))) add(UnrecordedHabitDay(habit, date))
+                    if (blank && isDue(habit, date, activeVersion ?: version(habit, date))) add(UnrecordedHabitDay(habit, date,
+                        HabitEventRules.excepted(events, habit, date, versions)))
                     date = date.plusDays(1)
                 }
             }
@@ -86,7 +88,7 @@ object HabitProgressRules {
     }
 
     fun pending(habits: List<Habit>, logs: List<HabitLog>, history: List<HabitScheduleVersion>,
-        today: LocalDate, limit: Int = 3): List<PendingHabit> {
+        today: LocalDate, limit: Int = 3, events: List<HabitEvent> = emptyList()): List<PendingHabit> {
         require(limit >= 0)
         val byHabit = logs.groupBy { it.habitId }
         val versions = history.groupBy { it.habitId }
@@ -106,7 +108,7 @@ object HabitProgressRules {
             while (date <= today) {
                 val v = versionOn(habit,date,timeline)
                 if (isDue(habit,date,v)) {
-                    val deficit = 1.0 - progress(dates[date],v)
+                    val deficit = if (HabitEventRules.excepted(events, habit, date, timeline)) 0.0 else 1.0 - progress(dates[date],v)
                     total += deficit
                     if (date == today) current = deficit
                 }

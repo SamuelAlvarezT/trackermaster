@@ -33,7 +33,7 @@ import kotlinx.coroutines.awaitCancellation
 @Composable
 internal fun MoneyEditorDialog(state: MoneyHomeUiState, onEvent: (MoneyEvent) -> Unit) {
     Dialog({ onEvent(MoneyEvent.CloseEditor) }, properties = DialogProperties(usePlatformDefaultWidth = false,
-        dismissOnBackPress = !state.controls.saving, dismissOnClickOutside = false)) {
+        decorFitsSystemWindows = false, dismissOnBackPress = !state.controls.saving, dismissOnClickOutside = false)) {
         MoneyEditorContent(state, onEvent)
     }
 }
@@ -49,10 +49,33 @@ fun MoneyEditorContent(state: MoneyHomeUiState, onEvent: (MoneyEvent) -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(keypadTarget) { if (keypadTarget != "note") keyboard?.hide() }
     val update: (MoneyEditorUiState) -> Unit = { onEvent(MoneyEvent.Editor(it)) }
-    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(if (editor.id == 0L) R.string.m_editor_title else R.string.m_editor_edit)) },
-        navigationIcon = { IconButton({ onEvent(MoneyEvent.CloseEditor) }, enabled = !editor.saving) {
-            Icon(Icons.Default.Close, stringResource(R.string.m_close)) } }) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).imePadding()) {
+    Scaffold(contentWindowInsets = WindowInsets.safeDrawing, topBar = {
+        TopAppBar(
+            title = {
+                Text(stringResource(if (editor.id == 0L) R.string.m_editor_title else R.string.m_editor_edit),
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            },
+            navigationIcon = {
+                IconButton({ onEvent(MoneyEvent.CloseEditor) }, enabled = !editor.saving) {
+                    Icon(Icons.Default.Close, stringResource(R.string.m_close))
+                }
+            },
+            actions = {
+                FilledTonalButton(
+                    onClick = { onEvent(MoneyEvent.SaveEntry) },
+                    modifier = Modifier.padding(end = 12.dp).heightIn(min = 48.dp).testTag("money_save_entry"),
+                    enabled = editor.canSave && !editor.saving,
+                ) {
+                    if (editor.saving) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(stringResource(if (editor.saving) R.string.m_saving else R.string.m_save))
+                }
+            },
+        )
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().padding(horizontal = 16.dp)) {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 item("kind") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -126,17 +149,12 @@ fun MoneyEditorContent(state: MoneyHomeUiState, onEvent: (MoneyEvent) -> Unit) {
                     }
                 }
                 if (editor.error != null) item("error") { MoneyError(editor.error) }
-            }
-            if (keypadTarget != "note") {
-                val received = keypadTarget == "received" && editor.kind == MoneyEntryKind.TRANSFER && editor.currency != editor.targetCurrency
-                MoneyNumberPad(if (received) editor.receivedAmount else editor.amount, decimal, !editor.saving) {
-                    update(if (received) editor.copy(receivedAmount = it) else editor.copy(amount = it))
+                if (keypadTarget != "note") item("keypad") {
+                    val received = keypadTarget == "received" && editor.kind == MoneyEntryKind.TRANSFER && editor.currency != editor.targetCurrency
+                    MoneyNumberPad(if (received) editor.receivedAmount else editor.amount, decimal, !editor.saving) {
+                        update(if (received) editor.copy(receivedAmount = it) else editor.copy(amount = it))
+                    }
                 }
-            }
-            FilledTonalButton({ onEvent(MoneyEvent.SaveEntry) }, Modifier.fillMaxWidth().padding(vertical = 10.dp).heightIn(min = 52.dp).testTag("money_save_entry"),
-                enabled = editor.canSave && !editor.saving) {
-                if (editor.saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(6.dp)); Text(stringResource(if (editor.saving) R.string.m_saving else R.string.m_save))
             }
         }
     }

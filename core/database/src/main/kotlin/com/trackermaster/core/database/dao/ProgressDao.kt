@@ -24,6 +24,8 @@ interface ProgressDao {
     suspend fun session(id: Long): FocusSessionEntity?
     @Query("SELECT * FROM focus_habit_contributions WHERE sessionId=:sessionId AND dateEpochDay=:day")
     suspend fun contribution(sessionId: Long, day: Long): FocusHabitContributionEntity?
+    @Query("SELECT * FROM focus_habit_contributions WHERE sessionId=:sessionId ORDER BY dateEpochDay")
+    suspend fun contributionsForSession(sessionId: Long): List<FocusHabitContributionEntity>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveContribution(value: FocusHabitContributionEntity)
     // One SQLite snapshot avoids briefly counting a newly contributed session twice.

@@ -35,6 +35,9 @@ object DataModule {
             .addMigrations(com.trackermaster.core.database.LifeMigration.MIGRATION_13_14)
             .addMigrations(com.trackermaster.core.database.MoneyGroupMigration.MIGRATION_14_15)
             .addMigrations(com.trackermaster.core.database.DynamicDurationMigration.MIGRATION_15_16)
+            .addMigrations(com.trackermaster.core.database.JournalEventsMigration.MIGRATION_16_17)
+            .addMigrations(com.trackermaster.core.database.TaskPlanningMigration.MIGRATION_17_18)
+            .addCallback(com.trackermaster.core.database.JournalEventsMigration.callback)
             .addCallback(com.trackermaster.core.database.ProgressHistorySchema.callback)
             .addCallback(com.trackermaster.core.database.CloudSyncSchema.callback)
             .addCallback(object : RoomDatabaseRestoreCallback(context) {})
@@ -49,7 +52,9 @@ object DataModule {
         com.trackermaster.core.database.ProgressMigration.MIGRATION_12_13,
         com.trackermaster.core.database.LifeMigration.MIGRATION_13_14,
         com.trackermaster.core.database.MoneyGroupMigration.MIGRATION_14_15,
-        com.trackermaster.core.database.DynamicDurationMigration.MIGRATION_15_16)
+        com.trackermaster.core.database.DynamicDurationMigration.MIGRATION_15_16,
+        com.trackermaster.core.database.JournalEventsMigration.MIGRATION_16_17,
+        com.trackermaster.core.database.TaskPlanningMigration.MIGRATION_17_18)
 
     @Provides fun provideHabitDao(db: TrackermasterDatabase): HabitDao = db.habitDao()
     @Provides fun provideHabitLogDao(db: TrackermasterDatabase): HabitLogDao = db.habitLogDao()

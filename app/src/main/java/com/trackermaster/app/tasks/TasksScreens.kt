@@ -37,12 +37,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.Instant
+import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 
 @HiltViewModel
 class TasksViewModel @Inject constructor(
-    private val repo: TaskRepository
+    private val repo: TaskRepository,
+    val planner: com.trackermaster.core.data.sync.PlannerRepository,
+    val cloud: com.trackermaster.core.data.sync.CloudSyncManager,
+    val habits: com.trackermaster.core.data.repository.HabitRepository,
+    val assistant: com.trackermaster.core.data.insights.TaskAssistant,
 ) : ViewModel() {
     val tasks = repo.observeAllTasks().stateIn(
         scope = viewModelScope,
@@ -50,10 +57,10 @@ class TasksViewModel @Inject constructor(
         initialValue = emptyList()
     )
 
-    fun addTask(title: String) {
+    fun addTask(title: String, date: LocalDate? = null, timeMinutes: Int? = null) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            repo.insertTask(Task(title = title))
+            repo.insertTask(Task(title = title, plannedDate = date?.toString(), plannedTimeMinutes = timeMinutes))
         }
     }
 
@@ -70,26 +77,30 @@ class TasksViewModel @Inject constructor(
     }
 
     fun archiveTask(task: Task) {
-        viewModelScope.launch { repo.updateTask(task.copy(archived = !task.archived)) }
+        viewModelScope.launch { repo.setArchived(task.id,!task.archived) }
     }
 
     fun planTask(task: Task, day: String?) {
         if (day != null && runCatching { java.time.LocalDate.parse(day) }.isFailure) return
-        viewModelScope.launch { repo.updateTask(task.copy(plannedDate = day)) }
+        viewModelScope.launch { repo.setPlannedDate(task.id, day) }
     }
+
+    fun setTime(task: Task, minutes: Int?) = viewModelScope.launch { repo.setPlannedTime(task.id, minutes) }
+
+    fun updateDetails(task: Task) = viewModelScope.launch { repo.updateDetails(task) }
 
     fun toggleSubtask(task: Task, index: Int) {
         viewModelScope.launch {
-            repo.updateTask(task.copy(subtasks = task.subtasks.mapIndexed { i, subtask ->
-                if (i == index) subtask.copy(completed = !subtask.completed) else subtask
-            }))
+            repo.editSubtasks(task.id) { steps -> steps.mapIndexed { i, subtask ->
+                if (i == index && task.subtasks.getOrNull(i) == subtask) subtask.copy(completed = !subtask.completed) else subtask
+            } }
         }
     }
 
     fun addSubtask(task: Task, title: String) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            repo.updateTask(task.copy(subtasks = task.subtasks + SubTask(title.trim())))
+            repo.editSubtasks(task.id) { it + SubTask(title.trim()) }
         }
     }
 }
@@ -99,23 +110,62 @@ class TasksViewModel @Inject constructor(
 fun TasksScreen(
     modifier: Modifier = Modifier,
     initialTaskId: Long? = null,
-    vm: TasksViewModel = hiltViewModel()
+    vm: TasksViewModel = hiltViewModel(),
+    onFocus: () -> Unit = {},
 ) {
     val tasks by vm.tasks.collectAsStateWithLifecycle()
+    var showAgenda by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (showAgenda) {
+        androidx.activity.compose.BackHandler { showAgenda = false }
+        PlannerScreen(tasks, vm, { showAgenda = false }, onFocus)
+        return
+    }
     var newTaskText by remember { mutableStateOf("") }
+    var newTaskDate by remember { mutableStateOf<LocalDate?>(null) }
+    var newTaskTime by remember { mutableStateOf<Int?>(null) }
+    var choosingNewDate by remember { mutableStateOf(false) }
+    var choosingNewTime by remember { mutableStateOf(false) }
 
     var search by remember {mutableStateOf(false)}
     var query by remember {mutableStateOf("")}
     var filtering by remember {mutableStateOf(false)}
     var filter by remember {mutableStateOf("Pendientes")}
     var order by remember {mutableStateOf("Recientes")}
-    val visible=tasks.filter { it.title.contains(query,true) && when(filter) {
+    var category by remember { mutableStateOf<Pair<String,String>?>(null) }
+    val assistantStatus by vm.assistant.status.collectAsStateWithLifecycle()
+    var details by remember { mutableStateOf<Task?>(null) }
+    var promptFor by remember { mutableStateOf<Task?>(null) }
+    details?.let { task ->
+        TaskDetailsDialog(task,{details=null}) { updated -> vm.updateDetails(updated); details=null }
+    }
+    promptFor?.let { task -> TaskPromptDialog(task,vm.assistant) { promptFor=null } }
+    fun categoryValue(task: Task, name: String) = when(name) {
+        "Área" -> task.area
+        "Proyecto" -> task.project
+        else -> task.priority
+    }
+    val visible=tasks.filter { task -> category?.let { (name,value) -> categoryValue(task,name)==value } != false }.filter {
+        listOf(it.title,it.project,it.area,it.priority,it.estimatedMinutes?.toString().orEmpty()).any { field -> field.contains(query,true) } && when(filter) {
         "Pendientes" -> !it.archived && !it.completed;"Completadas" -> !it.archived && it.completed
         "Archivadas" -> it.archived
         "Vencidas" -> !it.archived && !it.completed && it.plannedDate?.let { d ->runCatching {java.time.LocalDate.parse(d)<java.time.LocalDate.now()}.getOrDefault(false)}==true
         else -> !it.archived
-    }}.let { list ->when(order) {"Título" ->list.sortedBy {it.title.lowercase()};"Vencimiento" ->list.sortedBy {it.plannedDate ?: "9999"};else ->list} }
+    }}.let { list ->when(order) {
+        "Título" -> list.sortedBy {it.title.lowercase()}
+        "Vencimiento" -> list.sortedBy {it.plannedDate ?: "9999"}
+        "Prioridad" -> list.sortedBy { listOf("Alta","Media","Baja","").indexOf(it.priority) }
+        "Proyecto" -> list.sortedBy {it.project.lowercase()}
+        "Área" -> list.sortedBy {it.area.lowercase()}
+        "Estimación" -> list.sortedBy {it.estimatedMinutes ?: Int.MAX_VALUE}
+        else ->list
+    } }
     val listState = rememberLazyListState()
+    if (choosingNewDate) TaskDatePicker(newTaskDate, onDismiss = { choosingNewDate = false }, onSelect = {
+        newTaskDate = it; choosingNewDate = false
+    })
+    if (choosingNewTime) TaskTimePicker(newTaskTime, onDismiss = { choosingNewTime = false }, onSelect = {
+        newTaskTime = it; choosingNewTime = false
+    })
     LaunchedEffect(initialTaskId, visible.map { it.id }) {
         val index = visible.indexOfFirst { it.id == initialTaskId }
         if (initialTaskId != null && index >= 0) listState.scrollToItem(index)
@@ -125,11 +175,18 @@ fun TasksScreen(
         topBar = {
             TopAppBar(
                 title = { Text("Tasks") },actions={
+                    TextButton({ showAgenda = true }) { Text("Agenda") }
                     IconButton({search=!search}) {Icon(Icons.Default.Search,"Buscar tareas")}
                     Box {IconButton({filtering=true}) {Icon(Icons.Default.FilterList,"Filtrar y ordenar")}
                         DropdownMenu(filtering,{filtering=false}) {
                             listOf("Todas","Pendientes","Completadas","Archivadas","Vencidas").forEach {f ->DropdownMenuItem(text={Text(f)},onClick={filter=f;filtering=false})}
-                            listOf("Recientes","Título","Vencimiento").forEach {o ->DropdownMenuItem(text={Text("Ordenar: $o")},onClick={order=o;filtering=false})}
+                            listOf("Recientes","Título","Vencimiento","Prioridad","Proyecto","Área","Estimación").forEach {o ->DropdownMenuItem(text={Text("Ordenar: $o")},onClick={order=o;filtering=false})}
+                            if (category != null) DropdownMenuItem(text={Text("Quitar filtro de clasificación")},onClick={category=null;filtering=false})
+                            listOf("Prioridad","Proyecto","Área").forEach { name ->
+                                tasks.map { categoryValue(it,name) }.filter(String::isNotBlank).distinct().sorted().forEach { value ->
+                                    DropdownMenuItem(text={Text("$name · $value")},onClick={category=name to value;filtering=false})
+                                }
+                            }
                         }
                     }
                 }
@@ -144,7 +201,8 @@ fun TasksScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Filtro: $filter", style = MaterialTheme.typography.labelLarge)
+            Text("Filtro: $filter" + (category?.let { " · ${it.second}" } ?: ""), style = MaterialTheme.typography.labelLarge)
+            assistantStatus?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
             if(search) OutlinedTextField(query,{query=it},label={Text("Buscar tareas")},modifier=Modifier.fillMaxWidth())
             // Task input row
             Row(
@@ -161,8 +219,10 @@ fun TasksScreen(
                 )
                 IconButton(
                     onClick = {
-                        vm.addTask(newTaskText)
+                        vm.addTask(newTaskText, newTaskDate, newTaskTime)
                         newTaskText = ""
+                        newTaskDate = null
+                        newTaskTime = null
                     },
                     modifier = Modifier
                         .size(56.dp)
@@ -174,6 +234,10 @@ fun TasksScreen(
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { choosingNewDate = true }) { Text(newTaskDate?.toString() ?: "Sin fecha") }
+                TextButton(onClick = { choosingNewTime = true }) { Text(taskTimeLabel(newTaskTime)) }
             }
 
             // Task list
@@ -206,6 +270,9 @@ fun TasksScreen(
                             onToggleSubtask = { index -> vm.toggleSubtask(task, index) },
                             onAddSubtask = { title -> vm.addSubtask(task, title) },
                             onPlan = { day -> vm.planTask(task, day) },
+                            onTime = { minutes -> vm.setTime(task, minutes) },
+                            onDetails = { details=task },
+                            onPrompt = { promptFor=task },
                         )
                     }
                 }
@@ -223,11 +290,22 @@ fun TaskRow(
     onToggleSubtask: (Int) -> Unit,
     onAddSubtask: (String) -> Unit,
     onPlan: (String?) -> Unit = {},
+    onTime: (Int?) -> Unit = {},
     initiallyExpanded: Boolean = false,
+    onDetails: (() -> Unit)? = null,
+    onPrompt: (() -> Unit)? = null,
 ) {
     var expanded by remember(task.id, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     var subtaskText by remember { mutableStateOf("") }
-    var plannedDay by remember(task.plannedDate) { mutableStateOf(task.plannedDate.orEmpty()) }
+    var choosingDate by remember(task.id) { mutableStateOf(false) }
+    var choosingTime by remember(task.id) { mutableStateOf(false) }
+    val plannedDay = task.plannedDate?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    if (choosingDate) TaskDatePicker(plannedDay, onDismiss = { choosingDate = false }, onSelect = {
+        onPlan(it?.toString()); choosingDate = false
+    })
+    if (choosingTime) TaskTimePicker(task.plannedTimeMinutes, onDismiss = { choosingTime = false }, onSelect = {
+        onTime(it); choosingTime = false
+    })
     val completedSubtasks = task.subtasks.count { it.completed }
     val progress = if (task.subtasks.isEmpty()) 0f else completedSubtasks.toFloat() / task.subtasks.size
     Card(
@@ -244,11 +322,12 @@ fun TaskRow(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (expanded) {
-                OutlinedTextField(value = plannedDay, onValueChange = { plannedDay = it },
-                    label = { Text("Fecha objetivo (AAAA-MM-DD)") }, singleLine = true,
-                    isError = plannedDay.isNotBlank() && runCatching { java.time.LocalDate.parse(plannedDay) }.isFailure)
-                TextButton(onClick = { onPlan(plannedDay.takeIf { it.isNotBlank() }) },
-                    enabled = plannedDay.isBlank() || runCatching { java.time.LocalDate.parse(plannedDay) }.isSuccess) { Text("Guardar fecha objetivo") }
+                Row {
+                    onDetails?.let { TextButton(it) { Text("Editar") } }
+                    onPrompt?.let { TextButton(it) { Text("Prompt") } }
+                }
+                TextButton(onClick = { choosingDate = true }) { Text("Fecha: ${plannedDay ?: "Sin fecha"}") }
+                TextButton(onClick = { choosingTime = true }) { Text(taskTimeLabel(task.plannedTimeMinutes)) }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
@@ -268,6 +347,13 @@ fun TaskRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     )
+                    if (task.plannedDate != null || task.plannedTimeMinutes != null) {
+                        Text(listOfNotNull(task.plannedDate, task.plannedTimeMinutes?.let(::taskTimeLabel)).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val details = listOfNotNull(task.priority,task.area,task.project,task.estimatedMinutes?.let { "$it min" })
+                        .filter { it.isNotBlank() }
+                    if (details.isNotEmpty()) Text(details.joinToString(" · "),style=MaterialTheme.typography.labelSmall)
                 }
                 IconButton(onClick = { expanded = !expanded }) {
                     Icon(
@@ -300,7 +386,7 @@ fun TaskRow(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = subtask.completed, onCheckedChange = { onToggleSubtask(index) })
                             Text(
-                                text = subtask.title,
+                                text = if (subtask.generated) "${subtask.title} · IA" else subtask.title,
                                 textDecoration = if (subtask.completed) TextDecoration.LineThrough else null,
                                 modifier = Modifier.weight(1f),
                             )
@@ -323,6 +409,39 @@ fun TaskRow(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun taskTimeLabel(minutes: Int?): String = if (minutes == null || minutes !in 0..1439) "Sin hora"
+    else "Hora: %02d:%02d".format(minutes / 60, minutes % 60)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TaskTimePicker(initial: Int?, onDismiss: () -> Unit, onSelect: (Int?) -> Unit) {
+    val safe = initial?.takeIf { it in 0..1439 }
+    val state = rememberTimePickerState(initialHour = safe?.div(60) ?: 12, initialMinute = safe?.rem(60) ?: 0, is24Hour = true)
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Hora de la tarea") },
+        text = { TimePicker(state) }, confirmButton = { TextButton(onClick = { onSelect(state.hour * 60 + state.minute) }) { Text("Guardar") } },
+        dismissButton = { Row { TextButton(onClick = { onSelect(null) }) { Text("Sin hora") }; TextButton(onClick = onDismiss) { Text("Cancelar") } } })
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TaskDatePicker(selected: LocalDate?, onDismiss: () -> Unit, onSelect: (LocalDate?) -> Unit) {
+    val picker = rememberDatePickerState(initialSelectedDateMillis = selected?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli())
+    DatePickerDialog(onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = {
+            picker.selectedDateMillis?.let { onSelect(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()) }
+        }, enabled = picker.selectedDateMillis != null) { Text("Confirmar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }) {
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                TextButton(onClick = { onSelect(LocalDate.now()) }) { Text("Hoy") }
+                TextButton(onClick = { onSelect(LocalDate.now().plusDays(1)) }) { Text("Mañana") }
+                TextButton(onClick = { onSelect(null) }) { Text("Sin fecha") }
+            }
+            DatePicker(state = picker)
         }
     }
 }

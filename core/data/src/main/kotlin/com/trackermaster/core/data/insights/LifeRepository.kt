@@ -19,7 +19,8 @@ import javax.inject.*
 
 data class LifeMetric(val key: String,val title: String,val value: Double,val unit: String="",val detail: String="",val previous: Double=0.0,val hasData: Boolean=true,val previousHasData: Boolean=true)
 data class LifeReport(val comparison: PeriodComparison,val metrics: List<LifeMetric>,val habitDaily: Map<LocalDate,Double>,
-    val focusDaily: Map<LocalDate,Double>,val difficulties: List<Pair<String,Double>>,val goals: List<Pair<LifeGoal,Double>>) {
+    val focusDaily: Map<LocalDate,Double>,val difficulties: List<Pair<String,Double>>,val goals: List<Pair<LifeGoal,Double>>,
+    val sleepDaily: Map<LocalDate,Double> = emptyMap()) {
     fun calculatedText() = buildString {
         appendLine("${comparison.current.start} — ${comparison.current.end}")
         appendLine("Comparación: ${comparison.previous.start} — ${comparison.previous.end}")
@@ -31,16 +32,16 @@ data class LifeReport(val comparison: PeriodComparison,val metrics: List<LifeMet
     }
 }
 data class LifeChoices(val habits: List<Habit> = emptyList(),val tasks: List<Task> = emptyList(),val savings: List<Pair<String,String>> = emptyList())
-internal data class ActivityData(val habits: List<Habit>,val logs: List<HabitLog>,val history: List<HabitScheduleVersion>,val tasks: List<Task>,val journal: List<JournalEntry>)
+internal data class ActivityData(val habits: List<Habit>,val logs: List<HabitLog>,val history: List<HabitScheduleVersion>,val tasks: List<Task>,val journal: List<JournalEntry>,val events: List<com.trackermaster.core.domain.habits.HabitEvent> = emptyList())
 internal data class FinanceData(val accounts: List<AccountEntity>,val transactions: List<TransactionEntity>,val budgets: List<BudgetEntity>,val savings: List<SavingsGoalEntity>)
 internal data class FocusData(val sessions: List<FocusSessionEntity>,val contributions: List<FocusHabitContributionEntity>)
 internal data class GoalData(val goals: List<LifeGoal>,val versions: List<LifeGoalVersionEntity>)
-internal data class LifeData(val activity: ActivityData,val finance: FinanceData,val focus: FocusData,val goalData: GoalData,val today: LocalDate,val locale: java.util.Locale=java.util.Locale.getDefault()) {
+internal data class LifeData(val activity: ActivityData,val finance: FinanceData,val focus: FocusData,val goalData: GoalData,val today: LocalDate,val locale: java.util.Locale=java.util.Locale.getDefault(),val sleep: Map<LocalDate,SleepEstimate> = emptyMap()) {
     val goals get()=goalData.goals
 }
 
 @Singleton
-class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,private val journal: com.trackermaster.core.data.repository.JournalRepository,private val clock: ProgressClock,private val settings: SettingsRepository?=null) {
+class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,private val journal: com.trackermaster.core.data.repository.JournalRepository,private val clock: ProgressClock,private val settings: SettingsRepository?=null,private val sleepHistory: SleepHistory?=null) {
     fun goals() = db.lifeDao().goals().map { list -> list.map { LifeJson.goal(it.payload) } }
     fun reviews() = db.lifeDao().reviews().map { rows -> rows.map { ReviewRecord(it.id,it.period,LocalDate.ofEpochDay(it.startDay),LocalDate.ofEpochDay(it.endDay),it.provisional,it.createdAt,it.fingerprint,it.calculated,it.analysis) } }
     internal fun data(): Flow<LifeData> {
@@ -50,9 +51,12 @@ class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,p
         val finance=combine(db.expenseDao().observeAccounts(),db.expenseDao().observeTransactions(),db.expenseDao().observeBudgets(),db.lifeDao().savings()) { a,t,b,s -> FinanceData(a,t,b,s) }
         val focus=combine(db.focusDao().observeSessions(),db.lifeDao().focusContributions(),::FocusData)
         val goalData=combine(goals(),db.lifeDao().goalVersions(),::GoalData)
-        val base=combine(activities,finance,focus,goalData,clock.days()) { a,f,s,g,t -> LifeData(a,f,s,g,t) }
+        val withEvents=combine(activities,com.trackermaster.core.data.repository.HabitEventRepository(db).observe()) { a,e -> a.copy(events=e) }
+        val base=combine(withEvents,finance,focus,goalData,clock.days()) { a,f,s,g,t -> LifeData(a,f,s,g,t) }
         val locales=settings?.settings?.map { java.util.Locale.forLanguageTag(it.localeTag) } ?: flowOf(java.util.Locale.getDefault())
-        return combine(base,locales) { d,locale -> d.copy(locale=locale) }.flowOn(Dispatchers.Default)
+        return combine(base,locales,sleepHistory?.nights ?: flowOf(emptyMap())) { d,locale,sleep ->
+            d.copy(locale=locale,sleep=sleep)
+        }.flowOn(Dispatchers.Default)
     }
     fun choices() = data().map { LifeChoices(it.activity.habits.filterNot { h -> h.archived },it.activity.tasks,it.finance.savings.map { g -> g.id to "${g.name} (${g.currency})" }) }
     fun goalProgress() = data().map { d -> d.goals.associate { it.id to goalValue(it,d) } }.flowOn(Dispatchers.Default)
@@ -98,7 +102,7 @@ class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,p
         if(g.id in seen) return 0.0
         return when(g.source) {
             GoalSource.MANUAL -> g.manualProgress
-            GoalSource.HABIT -> LifeCalculations.habits(span,d.activity.habits.filter { it.id.toString() in g.linkedIds },d.activity.logs,d.activity.history).equivalent
+            GoalSource.HABIT -> LifeCalculations.habits(span,d.activity.habits.filter { it.id.toString() in g.linkedIds },d.activity.logs,d.activity.history,d.activity.events).equivalent
             GoalSource.TASK -> d.activity.tasks.count { t -> t.id.toString() in g.linkedIds && t.completed && t.completedAtEpoch?.let { Instant.ofEpochMilli(it).atZone(clock.zone()).toLocalDate() in span }==true }.toDouble()
             GoalSource.FOCUS -> focusDays(d,span,g.linkedIds).values.sum()/60_000.0
             GoalSource.SAVINGS -> {
@@ -116,18 +120,22 @@ class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,p
     internal fun report(d: LifeData,period: LifePeriod,anchor: LocalDate): LifeReport {
         val comparison=LifePeriods.comparison(period,anchor,d.today)
         val now=metrics(d,comparison.current);val before=metrics(d,comparison.previous).associateBy { it.key }
-        val habits=LifeCalculations.habits(comparison.current,d.activity.habits,d.activity.logs,d.activity.history)
+        val habits=LifeCalculations.habits(comparison.current,d.activity.habits,d.activity.logs,d.activity.history,d.activity.events)
         val historical=d.copy(goalData=d.goalData.copy(goals=goalsAt(d,comparison.current.end)))
         val linked=historical.goals.filter { it.start<=comparison.current.end && it.end>=comparison.current.start && it.status!="ARCHIVED" }.map { it to goalValue(it,historical,span=DateSpan(it.start,minOf(it.end,comparison.current.end))) }
         return LifeReport(comparison,now.map { it.copy(previous=before[it.key]?.value ?: 0.0,previousHasData=before[it.key]?.hasData == true) },habits.daily,focusDays(d,comparison.current).mapValues { it.value/60_000.0 },
-            habits.difficulty.map { (id,value) -> (d.activity.habits.firstOrNull { it.id==id }?.name ?: "Hábito eliminado") to value },linked)
+            habits.difficulty.map { (id,value) -> (d.activity.habits.firstOrNull { it.id==id }?.name ?: "Hábito eliminado") to value },linked,
+            d.sleep.filterKeys { it in comparison.current }.mapValues { it.value.hours })
     }
     private fun goalsAt(d: LifeData,day: LocalDate): List<LifeGoal> {
         val end=day.plusDays(1).atStartOfDay(clock.zone()).toInstant().toEpochMilli()
         return d.goalData.versions.filter { it.savedAt<end }.groupBy { it.goalId }.values.map { versions -> LifeJson.goal(versions.maxWith(compareBy<LifeGoalVersionEntity> { it.savedAt }.thenBy { it.id }).payload) }.filter { it.status!="DELETED" }
     }
     private fun metrics(d: LifeData,span: DateSpan): List<LifeMetric> = buildList {
-        val h=LifeCalculations.habits(span,d.activity.habits,d.activity.logs,d.activity.history)
+        val nights = d.sleep.filterKeys { it in span }.values
+        add(LifeMetric("sleep_hours","Sueño · promedio estimado",nights.map { it.hours }.average().takeIf { it.isFinite() } ?: 0.0,
+            "h","${nights.size} de ${span.days} noches con datos",hasData=nights.isNotEmpty()))
+        val h=LifeCalculations.habits(span,d.activity.habits,d.activity.logs,d.activity.history,d.activity.events)
         add(LifeMetric("habits","Habits · cumplimiento",h.percent ?: 0.0,"%",if(h.due==0) "Sin fechas programadas registradas" else "${"%.2f".format(h.equivalent)} días equivalentes de ${h.due} programados",hasData=h.due>0))
         val t=LifeCalculations.tasks(span,d.activity.tasks,d.today,clock.zone())
         add(LifeMetric("tasks_done","Tasks · completadas",t.completed.toDouble()))
