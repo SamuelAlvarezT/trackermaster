@@ -243,11 +243,11 @@ class MainActivity : FragmentActivity() {
 
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
-        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
         @Suppress("DEPRECATION")
         val image = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         if (!text.isNullOrBlank() || image != null) {
-            ShareIntentHandler.update(SharedContent(text = text, imageUri = image))
+            ShareIntentHandler.update(SharedContent(text = text, imageUri = image, subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)))
         }
     }
 
@@ -273,6 +273,7 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
     val navBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStack?.destination?.route?.substringBefore('?')
     val sharedContent by ShareIntentHandler.sharedContent.collectAsStateWithLifecycle()
+    var readingExcerpt by remember { mutableStateOf<SharedContent?>(null) }
 
     LaunchedEffect(startTab, navigationRequest) {
         when (startTab) {
@@ -328,7 +329,8 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             composable(Routes.Home.route) { DashboardScreen(onNavigate = { navController.navigate(it) }) }
             composable(Routes.Habits.route+"?habitId={habitId}",arguments=listOf(androidx.navigation.navArgument("habitId") {
                 type=androidx.navigation.NavType.StringType;nullable=true;defaultValue=null
-            })) { entry -> HabitsScreen(openHabitId=entry.arguments?.getString("habitId")?.toLongOrNull()) }
+            })) { entry -> HabitsScreen(openHabitId=entry.arguments?.getString("habitId")?.toLongOrNull(),
+                onRead = { id -> navController.navigate("reading?habit=$id") }) }
             composable("habit_history/{habitId}/{day}") { entry ->
                 val id = entry.arguments?.getString("habitId")?.toLongOrNull()
                 val date = entry.arguments?.getString("day")?.toLongOrNull()?.let(java.time.LocalDate::ofEpochDay)
@@ -349,6 +351,13 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             composable("goals") { InsightsScreen(initialTab=1,onBack={navController.popBackStack()}) }
             composable("focus_insights") { InsightsScreen(initialFilter="Focus",onBack={navController.popBackStack()}) }
             composable("sleep_insights") { InsightsScreen(initialFilter="Sueño",onBack={navController.popBackStack()}) }
+            composable("reading?habit={habit}", arguments=listOf(androidx.navigation.navArgument("habit") {
+                type=androidx.navigation.NavType.StringType; nullable=true; defaultValue=null
+            })) { entry ->
+                com.trackermaster.app.reading.ReadingScreen(onBack={navController.popBackStack()},
+                    requestedHabit=entry.arguments?.getString("habit")?.toLongOrNull(),
+                    excerpt=readingExcerpt, onExcerptConsumed={readingExcerpt=null})
+            }
             composable("review/{id}") { entry ->
                 InsightsScreen(initialTab=2,onBack={navController.popBackStack()},reviewId=entry.arguments?.getString("id"))
             }
@@ -361,7 +370,16 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
         AlertDialog(
             onDismissRequest = { ShareIntentHandler.clear() },
             title = { Text("Import shared item") },
-            text = { Text(content.text ?: content.imageUri?.toString().orEmpty()) },
+            text = {
+                Column {
+                    Text(content.text?.take(600) ?: content.imageUri?.toString().orEmpty())
+                    if (!content.text.isNullOrBlank()) TextButton({
+                        readingExcerpt = content
+                        ShareIntentHandler.clear()
+                        navController.navigate("reading") { launchSingleTop = true }
+                    }) { Text("Guardar cita en Biblioteca") }
+                }
+            },
             confirmButton = {
                 TextButton({
                     navController.navigate(Routes.Expense.route) { launchSingleTop = true }

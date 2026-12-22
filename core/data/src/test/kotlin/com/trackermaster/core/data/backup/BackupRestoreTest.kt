@@ -70,7 +70,7 @@ class BackupRestoreTest {
                 }
                 copied.execSQL("INSERT INTO snapshot_precision(amount) VALUES(2)")
                 copied.rawQuery("SELECT MAX(id) FROM snapshot_precision",null).use { it.moveToFirst();assertEquals(101L,it.getLong(0)) }
-                assertEquals(18,copied.version)
+                assertEquals(20,copied.version)
             }
         } finally { db.close();folder.deleteRecursively() }
     }

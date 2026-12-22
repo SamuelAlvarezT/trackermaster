@@ -64,7 +64,8 @@ import java.time.LocalDate
 @Composable
 @Suppress("UNUSED_VALUE")
 @OptIn(ExperimentalMaterial3Api::class)
-fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long? = null, initialCalendarDate: LocalDate? = null) {
+fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long? = null,
+    initialCalendarDate: LocalDate? = null, onRead: ((Long) -> Unit)? = null) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val pendingMoves by viewModel.pendingMoves.collectAsStateWithLifecycle()
     val undoReady by viewModel.undoReady.collectAsStateWithLifecycle()
@@ -542,6 +543,9 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
             habit = habit,
             streakInfo = streakInfo,
             completionsCount = completionsCount,
+            onReadClick = onRead?.takeIf { !habit.archived && habit.progressType in listOf(ProgressType.TIMER, ProgressType.STOPWATCH) }?.let { open ->
+                { selectedHabitForMenu = null; open(habit.id) }
+            },
             dynamicGoal = dynamicGoal,
             onDismissRequest = { selectedHabitForMenu = null },
             onReminderClick = {
@@ -742,6 +746,7 @@ fun HabitBottomSheet(
     onReminderClick: () -> Unit,
     onDescriptionClick: () -> Unit,
     onCalendarClick: () -> Unit,
+    onReadClick: (() -> Unit)? = null,
     onShareClick: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -859,6 +864,8 @@ fun HabitBottomSheet(
                 }
                 item {
                     BottomSheetActionRow(icon = Icons.Default.DateRange, title = stringResource(R.string.habit_calendar_historic), onClick = onCalendarClick)
+                    if (onReadClick != null) BottomSheetActionRow(icon = Icons.Default.DateRange,
+                        title = "Abrir biblioteca con este hábito", onClick = onReadClick)
                 }
                 item {
                     BottomSheetActionRow(icon = Icons.Default.Share, title = stringResource(R.string.habit_share_progress), onClick = onShareClick)

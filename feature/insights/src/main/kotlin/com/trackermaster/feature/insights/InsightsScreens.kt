@@ -99,7 +99,10 @@ private fun Results(vm: InsightsViewModel,initialFilter: String) {
         item { PeriodSelector(vm) }
         report?.let { r ->
             item { Text("${r.comparison.current.start} — ${r.comparison.current.end}\nFrente a ${r.comparison.previous.start} — ${r.comparison.previous.end}\n${if(r.comparison.provisional) "Informe provisional" else "Periodo cerrado"}",style=MaterialTheme.typography.bodySmall) }
-            item { LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { items(listOf("Todas","Habits","Tasks","Money","Focus","Journal","Sueño","Objetivos")) { name -> FilterChip(selected=filter==name,onClick={filter=name},label={Text(name)}) } } }
+            item { LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { items(listOf("Todas","Habits","Tasks","Money","Focus","Journal","Sueño","Lectura","Objetivos")) { name -> FilterChip(selected=filter==name,onClick={filter=name},label={Text(name)}) } } }
+            if (filter == "Lectura" || (filter == "Todas" && r.readingDaily.isNotEmpty())) item {
+                DailyChart("Lectura · minutos activos por día",r.comparison.current,r.readingDaily,"min")
+            }
             if(filter in listOf("Todas","Habits")) item { DailyChart("Habits · evolución en días equivalentes",r.comparison.current,r.habitDaily,"días") }
             if(filter in listOf("Todas","Focus")) item { DailyChart("Focus · minutos por día",r.comparison.current,r.focusDaily,"min") }
             if(filter == "Sueño" || (filter == "Todas" && r.sleepDaily.isNotEmpty())) item {

@@ -20,7 +20,8 @@ import javax.inject.*
 data class LifeMetric(val key: String,val title: String,val value: Double,val unit: String="",val detail: String="",val previous: Double=0.0,val hasData: Boolean=true,val previousHasData: Boolean=true)
 data class LifeReport(val comparison: PeriodComparison,val metrics: List<LifeMetric>,val habitDaily: Map<LocalDate,Double>,
     val focusDaily: Map<LocalDate,Double>,val difficulties: List<Pair<String,Double>>,val goals: List<Pair<LifeGoal,Double>>,
-    val sleepDaily: Map<LocalDate,Double> = emptyMap()) {
+    val sleepDaily: Map<LocalDate,Double> = emptyMap(),
+    val readingDaily: Map<LocalDate,Double> = emptyMap()) {
     fun calculatedText() = buildString {
         appendLine("${comparison.current.start} — ${comparison.current.end}")
         appendLine("Comparación: ${comparison.previous.start} — ${comparison.previous.end}")
@@ -36,7 +37,7 @@ internal data class ActivityData(val habits: List<Habit>,val logs: List<HabitLog
 internal data class FinanceData(val accounts: List<AccountEntity>,val transactions: List<TransactionEntity>,val budgets: List<BudgetEntity>,val savings: List<SavingsGoalEntity>)
 internal data class FocusData(val sessions: List<FocusSessionEntity>,val contributions: List<FocusHabitContributionEntity>)
 internal data class GoalData(val goals: List<LifeGoal>,val versions: List<LifeGoalVersionEntity>)
-internal data class LifeData(val activity: ActivityData,val finance: FinanceData,val focus: FocusData,val goalData: GoalData,val today: LocalDate,val locale: java.util.Locale=java.util.Locale.getDefault(),val sleep: Map<LocalDate,SleepEstimate> = emptyMap()) {
+internal data class LifeData(val activity: ActivityData,val finance: FinanceData,val focus: FocusData,val goalData: GoalData,val today: LocalDate,val locale: java.util.Locale=java.util.Locale.getDefault(),val sleep: Map<LocalDate,SleepEstimate> = emptyMap(),val reading: List<ReadingSession> = emptyList()) {
     val goals get()=goalData.goals
 }
 
@@ -54,8 +55,8 @@ class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,p
         val withEvents=combine(activities,com.trackermaster.core.data.repository.HabitEventRepository(db).observe()) { a,e -> a.copy(events=e) }
         val base=combine(withEvents,finance,focus,goalData,clock.days()) { a,f,s,g,t -> LifeData(a,f,s,g,t) }
         val locales=settings?.settings?.map { java.util.Locale.forLanguageTag(it.localeTag) } ?: flowOf(java.util.Locale.getDefault())
-        return combine(base,locales,sleepHistory?.nights ?: flowOf(emptyMap())) { d,locale,sleep ->
-            d.copy(locale=locale,sleep=sleep)
+        return combine(base,locales,sleepHistory?.nights ?: flowOf(emptyMap()),db.readingDao().sessions()) { d,locale,sleep,reading ->
+            d.copy(locale=locale,sleep=sleep,reading=reading)
         }.flowOn(Dispatchers.Default)
     }
     fun choices() = data().map { LifeChoices(it.activity.habits.filterNot { h -> h.archived },it.activity.tasks,it.finance.savings.map { g -> g.id to "${g.name} (${g.currency})" }) }
@@ -125,13 +126,17 @@ class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,p
         val linked=historical.goals.filter { it.start<=comparison.current.end && it.end>=comparison.current.start && it.status!="ARCHIVED" }.map { it to goalValue(it,historical,span=DateSpan(it.start,minOf(it.end,comparison.current.end))) }
         return LifeReport(comparison,now.map { it.copy(previous=before[it.key]?.value ?: 0.0,previousHasData=before[it.key]?.hasData == true) },habits.daily,focusDays(d,comparison.current).mapValues { it.value/60_000.0 },
             habits.difficulty.map { (id,value) -> (d.activity.habits.firstOrNull { it.id==id }?.name ?: "Hábito eliminado") to value },linked,
-            d.sleep.filterKeys { it in comparison.current }.mapValues { it.value.hours })
+            d.sleep.filterKeys { it in comparison.current }.mapValues { it.value.hours },
+            readingDays(d,comparison.current))
     }
     private fun goalsAt(d: LifeData,day: LocalDate): List<LifeGoal> {
         val end=day.plusDays(1).atStartOfDay(clock.zone()).toInstant().toEpochMilli()
         return d.goalData.versions.filter { it.savedAt<end }.groupBy { it.goalId }.values.map { versions -> LifeJson.goal(versions.maxWith(compareBy<LifeGoalVersionEntity> { it.savedAt }.thenBy { it.id }).payload) }.filter { it.status!="DELETED" }
     }
     private fun metrics(d: LifeData,span: DateSpan): List<LifeMetric> = buildList {
+        val reading = readingDays(d,span)
+        add(LifeMetric("reading_minutes","Lectura · tiempo activo",reading.values.sum(),"min",
+            "${reading.size} días con lectura registrada",hasData=reading.isNotEmpty()))
         val nights = d.sleep.filterKeys { it in span }.values
         add(LifeMetric("sleep_hours","Sueño · promedio estimado",nights.map { it.hours }.average().takeIf { it.isFinite() } ?: 0.0,
             "h","${nights.size} de ${span.days} noches con datos",hasData=nights.isNotEmpty()))
@@ -201,6 +206,11 @@ class LifeRepository @Inject constructor(private val db: TrackermasterDatabase,p
         add(LifeMetric("goals_pending","Objetivos · pendientes",goals.count { it.status!="COMPLETED" && it.end>=d.today }.toDouble()))
         add(LifeMetric("goals_overdue","Objetivos · vencidos",goals.count { it.status!="COMPLETED" && it.end<d.today }.toDouble()))
     }
+
+    private fun readingDays(d: LifeData, span: DateSpan) = d.reading
+        .filter { LocalDate.ofEpochDay(it.day) in span }
+        .groupBy { LocalDate.ofEpochDay(it.day) }
+        .mapValues { (_, sessions) -> sessions.sumOf { it.durationMs } / 60_000.0 }
 }
 
 data class ReviewRecord(val id: String,val period: String,val start: LocalDate,val end: LocalDate,val provisional: Boolean,val createdAt: Long,val fingerprint: String,val calculated: String,val analysis: String)

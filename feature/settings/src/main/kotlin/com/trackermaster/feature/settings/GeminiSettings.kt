@@ -51,7 +51,7 @@ internal fun GeminiSettingsSection(vm: SettingsViewModel) {
                         keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password))
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Checkbox(allowTasks,{allowTasks=it})
-                        Text("Permitir el envío de títulos, prompts y contexto para generar subtareas y objetivos.")
+                        Text("Permitir títulos, prompts y contexto de lectura para generar subtareas y objetivos. Las anotaciones se eligen en cada libro.")
                     }
                 }
             },

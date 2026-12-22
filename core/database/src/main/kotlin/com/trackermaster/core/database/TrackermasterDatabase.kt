@@ -7,6 +7,8 @@ import com.trackermaster.core.database.entity.*
 
 @Database(
     entities = [
+        ReadingBook::class, ReadingNote::class, ReadingSession::class, ReadingHabit::class,
+        ReadingBookState::class, ReadingBookmark::class,
         LifeGoalEntity::class, LifeGoalVersionEntity::class, LifeReviewEntity::class, JournalVersionEntity::class, JournalContributionEntity::class,
         AssistantCommandReceipt::class,
         CloudRecordVersion::class,
@@ -46,10 +48,11 @@ import com.trackermaster.core.database.entity.*
         MoneyInvestmentEntity::class,
         MoneyInvestmentEventEntity::class,
     ],
-    version = 18,
+    version = 20,
     exportSchema = true,
 )
 abstract class TrackermasterDatabase : RoomDatabase() {
+    abstract fun readingDao(): ReadingDao
     abstract fun journalEventsDao(): JournalEventsDao
     abstract fun habitDynamicGoalDao(): HabitDynamicGoalDao
     abstract fun lifeDao(): LifeDao

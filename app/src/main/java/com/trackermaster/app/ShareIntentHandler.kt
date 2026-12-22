@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class SharedContent(
     val text: String? = null,
     val imageUri: Uri? = null,
+    val subject: String? = null,
 )
 
 object ShareIntentHandler {

@@ -136,6 +136,7 @@ fun DashboardScreen(
             return@Scaffold
         }
         LazyColumn(Modifier.padding(pad).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { TrackerCard("Biblioteca", "Leer EPUB y PDF", onClick = { onNavigate("reading") }) }
             item { sleepCard() }
             item { Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyLarge) }
             item { Text(stringResource(com.trackermaster.core.ui.R.string.p8_today),style=MaterialTheme.typography.titleMedium) }
@@ -266,6 +267,7 @@ private fun ModernDashboardContent(
         }
         item { Text(stringResource(com.trackermaster.core.ui.R.string.p8_today), style = MaterialTheme.typography.titleMedium) }
         item { sleepCard() }
+        item { TrackerCard("Biblioteca", "Leer EPUB y PDF", onClick = { onNavigate("reading") }) }
         item { TrackerCard(title = stringResource(R.string.yesterday_review_title), subtitle = androidx.compose.ui.res.pluralStringResource(R.plurals.yesterday_review_count, yesterdayUnrecorded, yesterdayUnrecorded), onClick = { onNavigate("unrecorded") }) }
         item { PendingHabitsCard(pendingHabits,{ id -> onNavigate("${Routes.Habits.route}?habitId=$id") }) }
         item {
