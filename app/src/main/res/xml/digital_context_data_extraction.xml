@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="digital_location_reminder.xml" />
+        <exclude domain="sharedpref" path="digital_signals.xml" />
+        <exclude domain="sharedpref" path="digital_usage_history.xml" />
+        <exclude domain="sharedpref" path="digital_focus_windows.xml" />
+        <exclude domain="sharedpref" path="health_sleep_sessions.xml" />
+        <exclude domain="sharedpref" path="cloud_sleep_uploads.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="digital_location_reminder.xml" />
+        <exclude domain="sharedpref" path="digital_signals.xml" />
+        <exclude domain="sharedpref" path="digital_usage_history.xml" />
+        <exclude domain="sharedpref" path="digital_focus_windows.xml" />
+        <exclude domain="sharedpref" path="health_sleep_sessions.xml" />
+        <exclude domain="sharedpref" path="cloud_sleep_uploads.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -27,7 +27,8 @@ data class FocusRuntimeState(
 
 @Singleton
 class FocusProgressRepository @Inject constructor(private val db: TrackermasterDatabase, private val clock: ProgressClock,
-    private val dynamicTargets: HabitDynamicTargets = HabitDynamicTargets(db)) {
+    private val dynamicTargets: HabitDynamicTargets = HabitDynamicTargets(db),
+    private val digitalWindows: com.trackermaster.core.data.insights.DigitalFocusWindows? = null) {
     private val dao get() = db.progressDao()
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeTodaySeconds(): Flow<Long> = clock.days().flatMapLatest { day ->
@@ -87,11 +88,11 @@ class FocusProgressRepository @Inject constructor(private val db: TrackermasterD
             completed=next==FocusRunStatus.COMPLETED,
             completedAtEpoch=if (next in listOf(FocusRunStatus.COMPLETED,FocusRunStatus.STOPPED)) wall else null))
         val habit=value.habitId?.let { db.habitDao().getById(it)?.takeUnless { h -> h.archived }?.toDomain() }
+        val intervalEnd=if (sameBoot && now-value.lastElapsedMs>delta) wall-(now-value.lastElapsedMs-delta) else wall
         if (delta>0) {
             val history=habit?.let { dao.history(it.id).map { row -> row.toDomain() } }.orEmpty()
             // If the timer finished while the process was absent, exclude all time after its planned end.
-            val end=if (sameBoot && now-value.lastElapsedMs>delta) wall-(now-value.lastElapsedMs-delta) else wall
-            for ((day,amount) in FocusTimingRules.splitDays(end,delta,clock.zone())) {
+            for ((day,amount) in FocusTimingRules.splitDays(intervalEnd,delta,clock.zone())) {
                 val previous=dao.contribution(value.sessionId,day.toEpochDay())?.durationMs ?: 0
                 dao.saveContribution(FocusHabitContributionEntity(value.sessionId,day.toEpochDay(),value.habitId,Math.addExact(previous,amount)))
                 if(habit==null) continue
@@ -130,6 +131,7 @@ class FocusProgressRepository @Inject constructor(private val db: TrackermasterD
         }
         val saved=value.copy(effectiveMs=total,status=next.name,lastElapsedMs=now,lastWallMs=wall,bootCount=clock.bootCount())
         dao.saveRuntime(saved)
+        digitalWindows?.record(intervalEnd-delta,intervalEnd,next!=FocusRunStatus.RUNNING)
         return saved.state()
     }
 

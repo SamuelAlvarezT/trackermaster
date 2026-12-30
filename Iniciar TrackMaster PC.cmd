@@ -15,12 +15,16 @@ if not exist "node_modules\.bin\vite.cmd" (
     if errorlevel 1 goto failed
 )
 
-echo TrackMaster abrira el navegador cuando la web este lista.
+set "BROWSER=%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe"
+if not exist "%BROWSER%" set "BROWSER=%LOCALAPPDATA%\BraveSoftware\Brave-Browser\Application\brave.exe"
+if not exist "%BROWSER%" set "BROWSER=none"
+echo TrackMaster abrira Brave si esta instalado.
 echo Enlace: http://localhost:5173/?agenda
 echo Inicia sesion con tu cuenta para ver el estado de Firebase en la parte superior.
 echo El contador muestra el ultimo reporte de Android y la fecha en que se recibio.
 echo Si no hay reporte, revisa Ajustes de TrackMaster en el telefono y manten la app abierta.
 echo Deja esta ventana abierta mientras uses TrackMaster.
+set "TRACKMASTER_WINDOWS_CONTEXT=1"
 node "node_modules\vite\bin\vite.js" --configLoader native --host localhost --port 5173 --strictPort --open "/?agenda"
 if errorlevel 1 goto failed
 exit /b 0

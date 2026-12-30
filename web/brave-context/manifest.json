@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "TrackMaster · Contexto Digital",
+  "version": "1.1.0",
+  "description": "Analiza pestañas y marcadores localmente desde TrackMaster para PC.",
+  "permissions": ["tabs", "tabGroups", "bookmarks", "storage", "alarms"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "incognito": "not_allowed",
+  "content_scripts": [{
+    "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+    "js": ["bridge.js"]
+  }]
+}

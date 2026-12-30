@@ -59,6 +59,9 @@ class FocusTimerService : Service() {
         super.onCreate()
         val manager=getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL,getString(P8R.string.p8_focus_notification),NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(ALARM_CHANNEL,"Focus · Alarma",NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null,null); enableVibration(false); lockscreenVisibility=Notification.VISIBILITY_PUBLIC
+        })
         startForeground(FOCUS_NOTIFICATION_ID,notification(FocusRuntimeState()))
         FocusTimerSignals.running.value=true
         scope.launch {
@@ -79,6 +82,8 @@ class FocusTimerService : Service() {
         scope.launch {
             commands.withLock {
                 try {
+                    if(intent?.action==FocusTimerController.DISMISS_ALARM && intent.hasExtra("session") &&
+                       intent.getLongExtra("session",0)!=repository.checkpoint().sessionId) return@withLock
                     ticker?.cancelAndJoin()
                     when(intent?.action) {
                         FocusTimerController.START -> {
@@ -169,9 +174,28 @@ class FocusTimerService : Service() {
         }
         if (destroying) { stopAlarm(); return@withLock false }
         soundingSessionId = state.sessionId
+        runCatching { showAlarmNotification(state) }.onFailure { android.util.Log.w("FocusAlarm","No se pudo publicar el aviso",it) }
         true
     }
+    private suspend fun showAlarmNotification(state:FocusRuntimeState) {
+        val manager=getSystemService(NotificationManager::class.java)
+        val title=state.habitId?.let { habits.getHabit(it)?.name } ?: state.category.name
+        val launch=Intent(this,FocusAlarmActivity::class.java).putExtra("session",state.sessionId).putExtra("title",title)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val open=PendingIntent.getActivity(this,56,launch,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val off=PendingIntent.getService(this,57,Intent(this,FocusTimerService::class.java).setAction(FocusTimerController.DISMISS_ALARM)
+            .putExtra("session",state.sessionId),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder=NotificationCompat.Builder(this,ALARM_CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title).setContentText("Sesión Focus finalizada").setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_HIGH).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true).setContentIntent(open).setFullScreenIntent(open,true)
+            .addAction(android.R.drawable.ic_lock_idle_alarm,"Apagar alarma",off)
+        if (Build.VERSION.SDK_INT<33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
+            manager.notify(ALARM_NOTIFICATION_ID,builder.build())
+        if (android.provider.Settings.canDrawOverlays(this)) runCatching { startActivity(launch) }
+    }
     private fun stopAlarm() {
+        getSystemService(NotificationManager::class.java).cancel(ALARM_NOTIFICATION_ID)
         runCatching { player?.stop() }; player?.release(); player = null
         (getSystemService(VIBRATOR_SERVICE) as Vibrator).cancel()
         soundingSessionId = 0L
@@ -183,7 +207,7 @@ class FocusTimerService : Service() {
         val open=PendingIntent.getActivity(this,51,Intent(this,MainActivity::class.java).putExtra("tab","focus"),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val confirmStop=PendingIntent.getActivity(this,54,Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("tab","focus").putExtra("focus_confirm_stop",true),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val pause=PendingIntent.getService(this,52,Intent(this,FocusTimerService::class.java).setAction(FocusTimerController.PAUSE),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val dismiss=PendingIntent.getService(this,55,Intent(this,FocusTimerService::class.java).setAction(FocusTimerController.DISMISS_ALARM),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val dismiss=PendingIntent.getService(this,55,Intent(this,FocusTimerService::class.java).setAction(FocusTimerController.DISMISS_ALARM).putExtra("session",state.sessionId),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val resume=PendingIntent.getService(this,53,Intent(this,FocusTimerService::class.java).setAction(FocusTimerController.RESUME),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(notificationHabitName ?: localized.getString(P8R.string.p8_focus_notification))
@@ -204,5 +228,5 @@ class FocusTimerService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
-    companion object { const val FOCUS_NOTIFICATION_ID=2001;private const val CHANNEL="focus_timer" }
+    companion object { const val FOCUS_NOTIFICATION_ID=2001;private const val CHANNEL="focus_timer";private const val ALARM_CHANNEL="focus_alarm_alert";private const val ALARM_NOTIFICATION_ID=2002 }
 }

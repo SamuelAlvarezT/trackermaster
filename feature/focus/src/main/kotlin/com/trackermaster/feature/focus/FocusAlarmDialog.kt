@@ -58,6 +58,13 @@ internal fun FocusAlarmDialog(state: FocusAlarmState, onDismiss: () -> Unit, onS
     AlertDialog(onDismissRequest = { stopPreview(); onDismiss() },
         title = { Text(stringResource(P8R.string.p8_focus_alarm_settings)) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val manager=context.getSystemService(android.app.NotificationManager::class.java)
+            if(android.os.Build.VERSION.SDK_INT>=34 && !manager.canUseFullScreenIntent()) {
+                Text("Para mostrar la alarma con el teléfono bloqueado, permite avisos de pantalla completa.")
+                TextButton(onClick={runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,Uri.parse("package:"+context.packageName))) }}) { Text("Permitir pantalla completa") }
+            }
+            if(!android.provider.Settings.canDrawOverlays(context)) TextButton(onClick={runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+context.packageName))) }}) { Text("Permitir aviso sobre otras apps") }
+            if(!manager.areNotificationsEnabled()) TextButton(onClick={context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName))}) { Text("Activar notificaciones") }
             Text(if (uri == null) stringResource(P8R.string.p8_focus_alarm_default) else selectedName ?: stringResource(P8R.string.p8_focus_alarm_selected))
             OutlinedButton(onClick = {
                 stopPreview()
