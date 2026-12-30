@@ -5,7 +5,7 @@ export type RecordRow = { id: string; revision: number; eventDay: number; delete
 export type Policy = { enabled: boolean; trackedFrom: string; targetMs: number; baseRevision: number };
 export type Evidence = { habitId: string; alias: string; fromMinutes: number; completed: number; eligible: number; unknown: number; revision: number; rate: number };
 export type Proposal = { id: string; reportId: string; habitId: string; recordKey: string; localHabitId: string; baseRevision: number; fromMinutes: number; toMinutes: number; status: 'pending' | 'approved' | 'rejected'; effectiveFrom: string; expiresOn: string; evidence: Evidence; rulesVersion: string };
-export type Report = { id: string; cadence: Cadence; periodStart: string; periodEnd: string; phase: 'provisional' | 'final'; decisionCutoff: string; rulesVersion: string; coverage: 'complete' | 'partial'; evidence: Evidence[]; metrics: { tasks: { planned: number; completed: number; missed: number; unplanned: number; unknown?: number }; focusSeconds: number; journalEntries: number; writingDays: number; money: Record<string, { incomeMinor: string; expenseMinor: string; netMinor: string }> }; summary: string; actions: string[]; narrativeSource: 'template' | 'gemini'; proposalIds: string[]; comparison?: { previousPeriod: string; focusSecondsDelta: number; writingDaysDelta: number; habitRatePointsDelta: number | null; netDeltaByCurrency: Record<string, string> } };
+export type Report = { id: string; cadence: Cadence; periodStart: string; periodEnd: string; phase: 'provisional' | 'final'; decisionCutoff: string; rulesVersion: string; coverage: 'complete' | 'partial'; evidence: Evidence[]; metrics: { tasks: { planned: number; completed: number; missed: number; unplanned: number; unknown?: number }; focusSeconds: number; journalEntries: number; writingDays: number; money: Record<string, { incomeMinor: string; expenseMinor: string; netMinor: string }> }; summary: string; actions: string[]; narrativeSource: 'template' | 'gemini' | 'ollama'; analysis?: { variants:{model:string;summary:string;actions:string[]}[]; related:{id:string;score:number}[]; audit:string }; proposalIds: string[]; comparison?: { previousPeriod: string; focusSecondsDelta: number; writingDaysDelta: number; habitRatePointsDelta: number | null; netDeltaByCurrency: Record<string, string> } };
 export const dayNumber = (day: string) => Math.floor(Date.parse(day + 'T00:00:00Z') / 86400000);
 export const addDays = (day: string, amount: number) => new Date((dayNumber(day) + amount) * 86400000).toISOString().slice(0, 10);
 export function localDay(now = new Date()): string {
@@ -14,6 +14,15 @@ export function localDay(now = new Date()): string {
 export function monday(day: string): string { const d = new Date(day + 'T12:00Z').getUTCDay(); return addDays(day, -((d + 6) % 7)); }
 const n = (value: unknown) => Number(value ?? 0);
 const yes = (value: unknown) => value === true || value === '1' || value === 1;
+// Firestore deliberately exempts the data map from indexing. Filter the bounded
+// task snapshot in memory; keep the same metrics as buildReport.
+export function tasksForPeriod(rows: RecordRow[], start: string, end: string): RecordRow[] {
+  return rows.filter(t => {
+    if (t.deleted) return false;
+    const planned = String(t.data.plannedDate ?? '');
+    return planned ? planned >= start && planned <= end : !yes(t.data.completed);
+  });
+}
 export function due(data: Record<string, unknown>, day: string): boolean {
   if (yes(data.archived)) return false;
   const weekday = (new Date(day + 'T12:00Z').getUTCDay() + 6) % 7;
@@ -81,7 +90,7 @@ export function buildReport(input: { cadence: Cadence; start: string; end: strin
     item.netMinor = String(BigInt(item.incomeMinor) - BigInt(item.expenseMinor));
   }
   const journal = input.journal.filter(range);
-  const report: Report = { id, cadence: input.cadence, periodStart: input.start, periodEnd: input.end, phase: input.provisional ? 'provisional' : 'final', decisionCutoff: input.cutoff, rulesVersion: RULES, coverage: input.fresh && evidence.every(e => !e.unknown) ? 'complete' : 'partial', evidence, metrics: { tasks, money, focusSeconds: input.sessions.filter(range).reduce((sum, s) => sum + Math.max(0, n(s.data.actualSeconds)), 0), journalEntries: journal.length, writingDays: new Set(journal.map(j => j.eventDay)).size }, summary: `Se completaron ${evidence.reduce((s, e) => s + e.completed, 0)} de ${evidence.reduce((s, e) => s + e.eligible, 0)} compromisos de hábitos evaluables. ${tasks.completed} tareas a tiempo. ${input.fresh ? '' : 'La sincronización necesita actualizarse.'}`, actions: ['Revisar los compromisos pendientes antes de añadir nuevos.', 'Reservar un bloque de enfoque para la próxima prioridad.', 'Revisar las propuestas con su evidencia antes de decidir.'], narrativeSource: 'template', proposalIds: proposals.map(p => p.id) };
+  const report: Report = { id, cadence: input.cadence, periodStart: input.start, periodEnd: input.end, phase: input.provisional ? 'provisional' : 'final', decisionCutoff: input.cutoff, rulesVersion: RULES, coverage: input.fresh && (!input.completeThrough || input.cutoff <= input.completeThrough) && tasks.unknown === 0 && evidence.every(e => !e.unknown) ? 'complete' : 'partial', evidence, metrics: { tasks, money, focusSeconds: input.sessions.filter(range).reduce((sum, s) => sum + Math.max(0, n(s.data.actualSeconds)), 0), journalEntries: journal.length, writingDays: new Set(journal.map(j => j.eventDay)).size }, summary: `Se completaron ${evidence.reduce((s, e) => s + e.completed, 0)} de ${evidence.reduce((s, e) => s + e.eligible, 0)} compromisos de hábitos evaluables. ${tasks.completed} tareas a tiempo. ${input.fresh ? '' : 'La sincronización necesita actualizarse.'}`, actions: ['Revisar los compromisos pendientes antes de añadir nuevos.', 'Reservar un bloque de enfoque para la próxima prioridad.', 'Revisar las propuestas con su evidencia antes de decidir.'], narrativeSource: 'template', proposalIds: proposals.map(p => p.id) };
   if (input.completeThrough && input.completeThrough < input.cutoff) report.coverage = 'partial';
   if (tasks.unknown) report.coverage = 'partial';
   return { report, proposals };

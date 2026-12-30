@@ -1,0 +1,38 @@
+name: TrackMaster cloud catalog
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'test: pruebas sin Firebase; health: lectura; benefits: publicación del catálogo incluido'
+        type: choice
+        default: test
+        options: [test, health, benefits]
+  # Manual CI/publication only. Do not use Actions as an always-on application host.
+permissions:
+  contents: read
+concurrency:
+  group: trackmaster-catalog
+  cancel-in-progress: false
+jobs:
+  cloud:
+    if: ${{ github.event.repository.private && github.ref_name == github.event.repository.default_branch && vars.TRACKMASTER_ZERO_COST_CONFIRMED == 'YES' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - run: node --test deploy/cloud-job.test.mjs
+      - name: Run limited agent
+        if: ${{ inputs.operation == 'health' || inputs.operation == 'benefits' }}
+        env:
+          OPERATION: ${{ inputs.operation }}
+          TRACKMASTER_ZERO_COST_CONFIRMED: ${{ vars.TRACKMASTER_ZERO_COST_CONFIRMED }}
+          TRACKMASTER_CONFIG_JSON: ${{ secrets.TRACKMASTER_CONFIG_JSON }}
+          TRACKMASTER_FIREBASE_CATALOG_JSON: ${{ secrets.TRACKMASTER_FIREBASE_CATALOG_JSON }}
+        run: node deploy/cloud-job.mjs "$OPERATION"

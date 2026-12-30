@@ -1,0 +1,11 @@
+[Unit]
+Description=Revisiones diarias y cierre de domingo
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 America/Bogota
+OnCalendar=Sun *-*-* 20:00:00 America/Bogota
+Persistent=true
+Unit=trackmaster.service
+
+[Install]
+WantedBy=timers.target

@@ -33,10 +33,11 @@ import javax.inject.Inject
 import dagger.hilt.android.lifecycle.HiltViewModel
 
 @HiltViewModel
-class InsightsViewModel @Inject constructor(private val repo: LifeRepository,private val reviewsRepo: LifeReviews,private val apiKey: LifeApiKey,private val moneyPreferences: com.trackermaster.core.data.money.MoneyPreferencesRepository?=null): ViewModel() {
+class InsightsViewModel @Inject constructor(private val repo: LifeRepository,private val reviewsRepo: LifeReviews,private val apiKey: LifeApiKey,private val moneyPreferences: com.trackermaster.core.data.money.MoneyPreferencesRepository?=null,val speechClient: ReportSpeechClient=ReportSpeechClient(apiKey), sleepHistory: SleepHistory? = null): ViewModel() {
     val selection=MutableStateFlow(LifePeriod.LAST_SEVEN to LocalDate.now())
     val error=MutableStateFlow<String?>(null)
     val working=MutableStateFlow(false)
+    val sleepSessions = sleepHistory?.sessions ?: MutableStateFlow(emptyMap<LocalDate, List<SleepEstimate>>())
     val hideMoney=(moneyPreferences?.preferences?.map { it.hideAmounts } ?: flowOf(false))
         .catch { emit(true) }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000),true)
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -93,12 +94,14 @@ private fun PeriodSelector(vm: InsightsViewModel) {
 @Composable
 private fun Results(vm: InsightsViewModel,initialFilter: String) {
     val report by vm.report.collectAsStateWithLifecycle()
+    val sleepSessions by vm.sleepSessions.collectAsStateWithLifecycle()
     val hideMoney by vm.hideMoney.collectAsStateWithLifecycle()
     var filter by remember { mutableStateOf(initialFilter) }
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
         item { PeriodSelector(vm) }
         report?.let { r ->
             item { Text("${r.comparison.current.start} — ${r.comparison.current.end}\nFrente a ${r.comparison.previous.start} — ${r.comparison.previous.end}\n${if(r.comparison.provisional) "Informe provisional" else "Periodo cerrado"}",style=MaterialTheme.typography.bodySmall) }
+            item { ReportSpeechButton(vm.speechClient,ReportSpeechContract.live(r)) }
             item { LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) { items(listOf("Todas","Habits","Tasks","Money","Focus","Journal","Sueño","Lectura","Objetivos")) { name -> FilterChip(selected=filter==name,onClick={filter=name},label={Text(name)}) } } }
             if (filter == "Lectura" || (filter == "Todas" && r.readingDaily.isNotEmpty())) item {
                 DailyChart("Lectura · minutos activos por día",r.comparison.current,r.readingDaily,"min")
@@ -106,7 +109,26 @@ private fun Results(vm: InsightsViewModel,initialFilter: String) {
             if(filter in listOf("Todas","Habits")) item { DailyChart("Habits · evolución en días equivalentes",r.comparison.current,r.habitDaily,"días") }
             if(filter in listOf("Todas","Focus")) item { DailyChart("Focus · minutos por día",r.comparison.current,r.focusDaily,"min") }
             if(filter == "Sueño" || (filter == "Todas" && r.sleepDaily.isNotEmpty())) item {
-                DailyChart("Sueño estimado por noche",r.comparison.current,r.sleepDaily,"h")
+                DailyChart("Sueño registrado por día",r.comparison.current,r.sleepDaily,"h")
+            }
+            if (filter == "Sueño") {
+                val days = sleepSessions.filterKeys { it in r.comparison.current }.toSortedMap(reverseOrder())
+                items(days.entries.toList(), key = { "sleep-${it.key}" }) { (day, sessions) ->
+                    val zone = ZoneId.systemDefault()
+                    val time = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(zone)
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(day.toString(), style = MaterialTheme.typography.titleSmall)
+                            sessions.forEach { session ->
+                                val start = time.format(Instant.ofEpochMilli(session.lastScreenOff))
+                                val end = time.format(Instant.ofEpochMilli(session.firstUnlock))
+                                val minutes = session.durationMillis / 60_000L
+                                Text("$start – $end · ${minutes / 60} h ${minutes % 60} min")
+                                Text(session.source.label, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
             }
             items(r.metrics.filter { filter=="Todas" || it.title.startsWith(filter) },key={it.key}) { metric ->
                 Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -259,7 +281,8 @@ private fun ReviewsPanel(vm: InsightsViewModel, reviewId: String?) {
         } } }
     }
     selected?.let { r -> AlertDialog(onDismissRequest={selected=null},title={Text("Revisión ${r.start}")},text={LazyColumn(verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item {Text(if(hideMoney) r.calculated.lineSequence().filterNot {it.startsWith("Money")}.joinToString("\n") else r.calculated)}
-        item {Text(if(hideMoney) "Análisis guardado. Para consultarlo completo, muestra los importes desde Money." else r.analysis)}
+        item {ReportSpeechButton(vm.speechClient, ReportSpeechContract.saved(r.calculated,r.provisional))}
+        item {ReviewMarkdown(if(hideMoney) r.calculated.lineSequence().filterNot {it.startsWith("Money")}.joinToString("\n") else r.calculated)}
+        item {if(hideMoney) Text("Análisis guardado. Para consultarlo completo, muestra los importes desde Money.") else ReviewMarkdown(r.analysis)}
     }},confirmButton={TextButton({selected=null}) {Text("Cerrar")}}) }
 }

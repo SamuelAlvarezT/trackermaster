@@ -39,6 +39,7 @@ class SettingsViewModel @Inject constructor(
     val settings = repo.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.trackermaster.core.domain.model.AppSettings())
     fun cloudSignIn(context: android.content.Context) = viewModelScope.launch { cloudSync.signIn(context) }
     fun cloudSignOut(context: android.content.Context) = viewModelScope.launch { cloudSync.signOut(context) }
+    val meter=geminiKey.usage
     val geminiConfigured = geminiKey.isConfigured
     val geminiTasks = taskAssistant.enabled
     val geminiError = MutableStateFlow(false)
@@ -71,6 +72,16 @@ class SettingsViewModel @Inject constructor(
     fun setBackupFrequency(frequency: BackupFrequency) = viewModelScope.launch { repo.setBackupFrequency(frequency) }
     private val _backupMsg = MutableStateFlow<String?>(null)
     val backupMsg: StateFlow<String?> = _backupMsg
+    val encrypted=backupManager.encrypted
+    fun setProtection(value:String)=viewModelScope.launch {
+        if(_backupBusy.value) return@launch
+        _backupBusy.value=true
+        try {
+            backupManager.changePassword(value)
+            _backupMsg.value=if(value.isEmpty()) "Nuevas copias en ZIP sin cifrar" else "Cifrado activado para nuevas copias"
+        } catch(e:Exception) { _backupMsg.value="No se pudo guardar la protección" }
+        finally { _backupBusy.value=false }
+    }
     val restorePreview=backupManager.restorePreview
     private val _backupBusy=MutableStateFlow(false)
     val backupBusy=_backupBusy.asStateFlow()
@@ -87,10 +98,10 @@ class SettingsViewModel @Inject constructor(
         try { _backupMsg.value=backupManager.exportToUri(uri).getOrElse { backupManager.failureMessage() } }
         finally { _backupBusy.value=false }
     }
-    fun importBackupFrom(uri: Uri) = viewModelScope.launch {
+    fun importBackupFrom(uri: Uri,password:String?=null) = viewModelScope.launch {
         if(_backupBusy.value) return@launch
         _backupBusy.value=true
-        try { _backupMsg.value=backupManager.importFromUri(uri).getOrElse { backupManager.failureMessage() } }
+        try { _backupMsg.value=backupManager.importFromUri(uri,password).getOrElse { backupManager.failureMessage() } }
         finally { _backupBusy.value=false }
     }
     fun cancelRestore()=viewModelScope.launch { backupManager.cancelRestore() }
@@ -127,6 +138,13 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
             } }) { Text(stringResource(P8R.string.p8_backup_confirm)) } },
             dismissButton={ TextButton(enabled=!backupBusy,onClick={ vm.cancelRestore() }) { Text(stringResource(P8R.string.p8_cancel)) } })
     }
+    val secured by vm.encrypted.collectAsStateWithLifecycle()
+    var phrase by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    val sealedExport=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { it?.let { uri -> vm.exportBackupTo(uri) } }
+    val sealedImport=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if(uri!=null) { vm.importBackupFrom(uri,phrase); phrase=""; confirmation="" }
+    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) vm.exportBackupTo(uri)
     }
@@ -135,6 +153,22 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
     }
     LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { GeminiSettingsSection(vm) }
+        item {
+            var model by remember { mutableStateOf(vm.meter.model) }
+            var stats by remember { mutableStateOf(vm.meter.summary()) }
+            var decisionStats by remember { mutableStateOf(vm.meter.decisionSummary()) }
+            Text("Centro de IA · este teléfono",style=MaterialTheme.typography.titleMedium)
+            Text("$model · $stats")
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                vm.meter.options.forEach { name ->
+                    FilterChip(model==name,{ vm.meter.choose(name); model=name; stats=vm.meter.summary() },
+                        { Text(name.removePrefix("gemini-")) })
+                }
+            }
+            Text("Cupo local diario, hora del Pacífico. Los demás dispositivos consumen la misma cuota de Google.")
+            Text("Decision 2 · $decisionStats",style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick={ stats=vm.meter.summary();decisionStats=vm.meter.decisionSummary() }) { Text("Actualizar consumo") }
+        }
         item { UnlockSettingsSection() }
         item { MoneyWidgetSettingsSection() }
         item { Text("TrackMaster en PC", style = MaterialTheme.typography.titleMedium) }
@@ -241,8 +275,28 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
         item { Text(stringResource(P8R.string.p8_backup_title), style = MaterialTheme.typography.titleMedium) }
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled=!backupBusy,onClick={ exportLauncher.launch("trackermaster_backup.zip") }) { Text(stringResource(P8R.string.p8_backup_export)) }
+                Button(enabled=!backupBusy,onClick={ if(secured) sealedExport.launch("trackmaster.tmb") else exportLauncher.launch("trackermaster_backup.zip") }) { Text(stringResource(P8R.string.p8_backup_export)) }
                 OutlinedButton(enabled=!backupBusy,onClick={ importLauncher.launch("application/zip") }) { Text(stringResource(P8R.string.p8_backup_import)) }
+            }
+        }
+        item {
+            Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(if(secured) "Cifrado activo · .tmb" else "Copias ZIP sin cifrar",style=MaterialTheme.typography.titleMedium)
+                Text("Guarda la contraseña fuera del teléfono. Sin ella no podrás recuperar la copia. Las copias anteriores no cambian.")
+                val mask=androidx.compose.ui.text.input.PasswordVisualTransformation()
+                OutlinedTextField(phrase,{ phrase=it.take(256) },label={ Text("Contraseña · mínimo 12 caracteres") },singleLine=true,visualTransformation=mask)
+                OutlinedTextField(confirmation,{ confirmation=it.take(256) },label={ Text("Confirma para activar o cambiar") },singleLine=true,visualTransformation=mask)
+                val valid=phrase.length>=12 && phrase==phrase.trim()
+                Button(enabled=!backupBusy && valid && phrase==confirmation,onClick={ vm.setProtection(phrase); phrase=""; confirmation="" }) {
+                    Text(if(secured) "Cambiar contraseña" else "Cifrar copias automáticas y manuales")
+                }
+                OutlinedButton(enabled=!backupBusy && valid,onClick={ sealedImport.launch("*/*") }) { Text("Abrir .tmb con esta contraseña") }
+                if(secured) {
+                    var confirmOff by remember { mutableStateOf(false) }
+                    TextButton(enabled=!backupBusy,onClick={ if(confirmOff) vm.setProtection("") else confirmOff=true }) {
+                        Text(if(confirmOff) "Confirmar nuevas copias sin cifrado" else "Desactivar cifrado")
+                    }
+                }
             }
         }
         item { Text("Auto backup") }

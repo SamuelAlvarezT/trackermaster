@@ -40,12 +40,20 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
     private var preparedFolder: File?=null
     private val _preview=MutableStateFlow<RestorePreview?>(null)
     val preview=_preview.asStateFlow()
+    private val safePassword=com.trackermaster.core.data.insights.ProtectedString(context,"backup-password")
+    val encrypted=safePassword.isConfigured
+    fun changePassword(value:String) {
+        require(value.isEmpty() || value.trim().length in 12..256)
+        safePassword.save(value)
+    }
     suspend fun export(): File = withContext(Dispatchers.IO) { lock.withLock {
         settings.settings.first();moneyPreferences.preferences.first()
         val folder=File(context.cacheDir,"backup-export-${UUID.randomUUID()}").apply { check(mkdirs()) }
         val payload=File(folder,"files").apply { mkdirs() }
         val image=File(folder,"trackermaster.db")
-        val output=File(context.filesDir,"backups/trackermaster_${System.currentTimeMillis()}_${UUID.randomUUID()}.zip").apply { parentFile!!.mkdirs() }
+        val password=if(encrypted.value) checkNotNull(safePassword.read()) else null
+        val suffix=if(password==null) ".zip" else ".tmb"
+        val output=File(context.filesDir,"backups/trackermaster_${System.currentTimeMillis()}_${UUID.randomUUID()}$suffix").apply { parentFile!!.mkdirs() }
         val temporary=File(output.path+".tmp")
         try {
             val triggers=mutableListOf<String>()
@@ -73,10 +81,11 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
             }
             BackupAttachments.prepare(context,image,payload,context.filesDir.canonicalPath,true)
             SQLiteDatabase.openDatabase(image.path,null,SQLiteDatabase.OPEN_READWRITE).use { out -> triggers.forEach { out.execSQL(it) } }
-            val manifest=JSONObject().put("format",2).put("schema",20).put("created_at",System.currentTimeMillis())
+            val manifest=JSONObject().put("format",2).put("schema",21).put("created_at",System.currentTimeMillis())
                 .put("files_root",context.filesDir.canonicalPath).put("tables",JSONObject(counts))
             val entries=JSONObject();var total=0L;var count=0
-            ZipOutputStream(temporary.outputStream()).use { zip ->
+            val archive=if(password==null) temporary else File(folder,"private.zip")
+            ZipOutputStream(archive.outputStream()).use { zip ->
                 fun entry(name: String,file: File) {
                     check(++count<=BackupFiles.MAX_FILES)
                     zip.putNextEntry(ZipEntry(name))
@@ -94,24 +103,35 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
                 manifest.put("entries",entries)
                 zip.putNextEntry(ZipEntry("manifest.json"));zip.write(manifest.toString().toByteArray(Charsets.UTF_8));zip.closeEntry()
             }
+            if(password!=null) archive.inputStream().use { src ->
+                temporary.outputStream().use { SealedBackup.transform(src,it,password,true) }
+            }
             check(temporary.renameTo(output))
             output
         } finally { folder.deleteRecursively();temporary.delete() }
     } }
 
     /** Validate in isolation and stage the complete replacement; apply before Room opens after restart. */
-    suspend fun prepare(uri: Uri): RestorePreview = withContext(Dispatchers.IO) { lock.withLock {
+    suspend fun prepare(uri: Uri, password:String?=null): RestorePreview = withContext(Dispatchers.IO) { lock.withLock {
         val root=File(context.noBackupFilesDir,"restore-staging").apply { mkdirs() }
         check(!RestoreBootstrap.hasPending(context)) { "A restore is already pending" }
         preparedFolder?.let { removeStaging(it) };preparedFolder=null;_preview.value=null
         val folder=File(root,UUID.randomUUID().toString())
         var retained=false
         try {
-            val original=context.contentResolver.openInputStream(uri)?.use { BackupFiles.extract(it,folder) }
+            val original=context.contentResolver.openInputStream(uri)?.use { src ->
+                if(password==null) BackupFiles.extract(src,folder) else {
+                    val archive=File.createTempFile("restore-", ".zip",context.cacheDir)
+                    try {
+                        archive.outputStream().use { SealedBackup.transform(src,it,password.trim(),false) }
+                        archive.inputStream().use { BackupFiles.extract(it,folder) }
+                    } finally { archive.delete() }
+                }
+            }
                 ?: if(File(folder,"database/trackermaster.db").isFile) null else error("Cannot read backup")
             val image=File(folder,"database/trackermaster.db")
             SQLiteDatabase.openDatabase(image.path,null,SQLiteDatabase.OPEN_READWRITE).use { source ->
-                require(source.version in 3..20) { "Unsupported database version" }
+                require(source.version in 3..22) { "Unsupported database version" }
                 SqliteSnapshot.validate(source)
                 source.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null).use { while(it.moveToNext()) Unit }
             }
@@ -128,7 +148,7 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
             File(image.path+"-wal").delete();File(image.path+"-shm").delete()
             File(payload,"datastore/unlock_launch_runtime.preferences_pb").delete()
             validatePreferences(payload)
-            val manifest=JSONObject().put("format",2).put("schema",20)
+            val manifest=JSONObject().put("format",2).put("schema",21)
             val entries=JSONObject()
             folder.walkTopDown().filter { it.isFile && (it==image || it.path.startsWith(payload.path+File.separator)) }.forEach { file ->
                 val relative=file.relativeTo(folder).invariantSeparatorsPath

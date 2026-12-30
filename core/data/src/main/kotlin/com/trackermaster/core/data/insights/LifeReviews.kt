@@ -26,12 +26,12 @@ object AggregatePayload {
     fun encode(report: LifeReport): String = JSONObject().apply {
         put("from",report.comparison.current.start);put("to",report.comparison.current.end)
         put("previousFrom",report.comparison.previous.start);put("previousTo",report.comparison.previous.end)
-        put("metrics",JSONArray().apply { report.metrics.forEach { m ->
+        put("metrics",JSONArray().apply { report.metrics.filterNot { report.includesHealthSleep && it.key == "sleep_hours" }.forEach { m ->
             put(JSONObject().put("metric",m.key).put("unit",m.unit)
                 .put("value",if (m.hasData) m.value else JSONObject.NULL)
                 .put("previous",if (m.previousHasData) m.previous else JSONObject.NULL))
         } })
-        put("sleepNights",report.sleepDaily.size)
+        if (!report.includesHealthSleep) put("sleepNights",report.sleepDaily.size)
         put("goalCount",report.goals.size)
         put("goals",JSONArray().apply { report.goals.forEachIndexed { index,(goal,value) ->
             put(JSONObject().put("id","goal_${index+1}").put("ratio",GoalRules.ratio(value,goal.target)).put("completed",goal.status=="COMPLETED")
@@ -42,14 +42,18 @@ object AggregatePayload {
 }
 
 @Singleton
-class LifeApiKey @Inject constructor(@ApplicationContext context: Context) {
-    private val file=File(context.noBackupFilesDir,"life-gemini-key")
+class LifeApiKey @Inject constructor(@ApplicationContext context: Context): ProtectedString(context,"life-gemini") {
+    val usage = AiMeter(context)
+}
+
+open class ProtectedString(context: Context, private val alias: String) {
+    private val file=File(context.noBackupFilesDir,"$alias-key")
     private val configuredState = kotlinx.coroutines.flow.MutableStateFlow(file.exists())
     val isConfigured: kotlinx.coroutines.flow.StateFlow<Boolean> = configuredState
     private fun key(): javax.crypto.SecretKey {
         val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        return (store.getKey("life-gemini",null) as? javax.crypto.SecretKey) ?: KeyGenerator.getInstance("AES","AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder("life-gemini",KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        return (store.getKey(alias,null) as? javax.crypto.SecretKey) ?: KeyGenerator.getInstance("AES","AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
@@ -93,7 +97,7 @@ class LifeReviews @Inject constructor(private val repo: LifeRepository,private v
         val existing=repo.reviews().first().firstOrNull { it.period==period.name && it.start==span.start && it.end==span.end && it.provisional==report.comparison.provisional && it.fingerprint==fingerprint && (!withAi || it.analysis.startsWith("Interpretación de IA")) }
         if(existing!=null && !refresh && scheduledId==null) return@withLock existing
         val text=if(withAi) "Interpretación de IA · Gemini\n" + askGemini(
-            "Interpreta estas estadísticas en español. Usa las cifras entregadas. Resume el progreso, las dificultades y tres acciones concretas. Distingue hechos, sugerencias y ausencia de datos. El sueño es una estimación por uso del teléfono. Datos: $payload"
+            "Interpreta estas estadísticas en español. Usa las cifras entregadas. Resume el progreso, las dificultades y tres acciones concretas. Usa Markdown válido: un espacio después de ###, negrita con **texto**, listas con - o 1. y espacio. No incluyas bloques de código. Distingue hechos, sugerencias y ausencia de datos. El sueño es una estimación por uso del teléfono. Datos: $payload"
         ) else localAdvice(report)
         val record=ReviewRecord(scheduledId ?: java.util.UUID.randomUUID().toString(),period.name,span.start,span.end,report.comparison.provisional,
             clock.wallMs(),fingerprint,report.calculatedText(),text)
@@ -124,17 +128,18 @@ class LifeReviews @Inject constructor(private val repo: LifeRepository,private v
         else report.goals.forEach { (g,v) ->
             appendLine("${g.title}: ${"%.1f".format(GoalRules.ratio(v,g.target)*100)} %; ${g.steps.count { it.completed }}/${g.steps.size} pasos realizados. Criterio: ${g.criterion.ifBlank { "meta medible" }}.")
         }
-        appendLine("Dificultades y acciones para el siguiente periodo:")
-        report.difficulties.firstOrNull()?.let { appendLine("• Revisa la dificultad de ${it.first} y reserva una acción concreta en tu plan.") }
+        appendLine("### Dificultades y acciones para el siguiente periodo")
+        report.difficulties.firstOrNull()?.let { appendLine("- Revisa la dificultad de ${it.first} y reserva una acción concreta en tu plan.") }
         val overdue=report.metrics.first { it.key=="tasks_overdue" }.value.toInt()
-        if(overdue>0) appendLine("• Reprograma o completa las $overdue tareas vencidas.")
-        if(report.goals.any { GoalRules.ratio(it.second,it.first.target)<1 }) appendLine("• Elige el próximo paso pendiente de tus objetivos y asigna una fecha.")
-        if(report.metrics.first { it.key=="focus" }.value==0.0) appendLine("• Si el trabajo concentrado forma parte de tu plan, registra una sesión de Focus.")
+        if(overdue>0) appendLine("- Reprograma o completa las $overdue tareas vencidas.")
+        if(report.goals.any { GoalRules.ratio(it.second,it.first.target)<1 }) appendLine("- Elige el próximo paso pendiente de tus objetivos y asigna una fecha.")
+        if(report.metrics.first { it.key=="focus" }.value==0.0) appendLine("- Si el trabajo concentrado forma parte de tu plan, registra una sesión de Focus.")
         append("Los progresos manuales utilizan la última versión guardada hasta la fecha consultada; no se inventan estados anteriores al primer registro.")
     }
     internal suspend fun askGemini(prompt: String, structured: Boolean = false): String = withContext(Dispatchers.IO) {
         val key=keys.read() ?: error("Configura una clave válida de un proyecto gratuito sin facturación")
-        val connection=URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent").openConnection() as javax.net.ssl.HttpsURLConnection
+        val model=keys.usage.reserve()
+        val connection=URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as javax.net.ssl.HttpsURLConnection
         try {
             connection.requestMethod="POST";connection.connectTimeout=15000;connection.readTimeout=30000;connection.doOutput=true
             connection.setRequestProperty("Content-Type","application/json");connection.setRequestProperty("x-goog-api-key",key)
@@ -146,6 +151,7 @@ class LifeReviews @Inject constructor(private val repo: LifeRepository,private v
             when(connection.responseCode) {
                 200 -> {
                     val response=JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                    keys.usage.record(model,response.optJSONObject("usageMetadata"))
                     val parts=response.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
                     val answer=parts?.let { content -> (0 until content.length()).mapNotNull { index ->
                         content.optJSONObject(index)?.takeUnless { it.optBoolean("thought") }?.optString("text")
@@ -154,7 +160,7 @@ class LifeReviews @Inject constructor(private val repo: LifeRepository,private v
                     answer
                 }
                 400,401,403 -> error("Clave inválida, acceso denegado o modelo no disponible. Revisa la configuración en AI Studio.")
-                429 -> error("Cuota agotada. Inténtalo más tarde; se conserva la última revisión válida.")
+                429 -> { keys.usage.cooldown(); error("Cuota agotada. Inténtalo más tarde; se conserva la última revisión válida.") }
                 else -> error("API no disponible (${connection.responseCode}). Se conserva la última revisión válida.")
             }
         } catch(e: java.io.IOException) { error("Sin conexión o tiempo de espera agotado. Se conserva la última revisión válida.") }

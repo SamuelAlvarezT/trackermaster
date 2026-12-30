@@ -1,0 +1,156 @@
+{
+  "date": "2026-12-24",
+  "offers": [
+    [
+      "Google AI Plus",
+      "Tu año de Gemini",
+      "La promoción colombiana anuncia canje hasta el 31/12/2026 y renovación automática por $19.900 COP al mes. Comprueba la fecha personal en Google One antes de que venza la prueba. Usa una cuenta personal, SheerID y un medio de pago válido. El correo universitario acredita tus estudios.",
+      "https://gemini.google/co/students/?hl=es-419"
+    ],
+    [
+      "Google AI Plus",
+      "Gemini y almacenamiento",
+      "La ficha colombiana de Plus indica 400 GB y mayor acceso a Gemini. Úsalo para contrastar la agenda web con Android a partir de capturas ficticias, redactar pruebas de Focus y guardar documentación privada sin claves ni datos reales de salud o dinero.",
+      "https://one.google.com/intl/ALL_co/about/google-ai-plans/"
+    ],
+    [
+      "Google AI Plus",
+      "Investigación periódica",
+      "Las tareas de Gemini admiten franjas horarias con Plus. Requieren cuenta personal, historial activo y ser mayor de edad. Una tarea en Gemini por sí sola no escribe en tu proyecto local. Busca desde la cuenta con Plus y valida siempre las fuentes oficiales.",
+      "https://support.google.com/gemini/answer/17094710"
+    ],
+    [
+      "Google AI Plus",
+      "Créditos para desarrollo",
+      "Google enumera USD 10 mensuales de créditos de desarrollo para Pro con activación y cuenta de facturación. Plus queda fuera de esa lista. Presupuesta cero créditos de Cloud por tu suscripción actual.",
+      "https://developers.google.com/profile/help/benefits?hl=es-419"
+    ],
+    [
+      "Acceso general",
+      "Gemini API",
+      "Tiene cuotas y precios propios por modelo. Prueba resúmenes semanales con datos simulados porque el nivel gratuito puede usar contenido para mejorar productos. Si lo integras, guarda la clave en el agente privado y limita el consumo.",
+      "https://ai.google.dev/gemini-api/docs/pricing"
+    ],
+    [
+      "Verificación académica",
+      "GitHub Education · primer paso",
+      "Solicita el Pack desde tu cuenta personal. Verifica el correo académico o presenta evidencia vigente de matrícula. Requiere estar inscrito en un programa que otorgue título o diploma y tener al menos 13 años. Cada socio valida sus condiciones por separado.",
+      "https://docs.github.com/en/education/about-github-education/github-education-for-students/apply-to-github-education-as-a-student"
+    ],
+    [
+      "GitHub Student Pack",
+      "Copilot Student",
+      "Actívalo tras la aprobación. Autocompletado ilimitado y cupo de IA con chat y agente limitados en selección automática. Prioriza pruebas de rachas en Kotlin y de sincronización de la agenda en TypeScript.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "Verificación académica",
+      "Azure for Students",
+      "USD 100 durante 12 meses sin tarjeta al registrarte. Desde los 18 años, con matrícula a tiempo completo en institución superior acreditada que cumpla los requisitos. Solicita renovación mientras seas elegible. Prueba un proceso mensual con datos sintéticos y detén recursos al terminar.",
+      "https://azure.microsoft.com/en-gb/pricing/offers/ms-azr-0170p"
+    ],
+    [
+      "Verificación académica",
+      "Figma Education",
+      "Nivel Professional gratuito para un equipo educativo después de verificar tus estudios. Crea una biblioteca con colores, tipografía y estados de Focus, Hábitos y Finanzas. Compara pantallas de Samsung y escritorio antes de programar.",
+      "https://www.figma.com/education/"
+    ],
+    [
+      "GitHub Student Pack",
+      "BrowserStack",
+      "Automate Mobile para un usuario y una ejecución simultánea durante un año. Revisa el calendario web en Chrome Android y Safari móvil. Confirma cobertura de la APK nativa por separado.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "Acceso general",
+      "Firebase Test Lab",
+      "Spark permite 10 ejecuciones virtuales y 5 físicas por día y proyecto. Prueba navegación, rotación y permisos con una APK de pruebas. Valida la alarma sobre pantalla bloqueada también en tu Samsung.",
+      "https://firebase.google.com/docs/test-lab/usage-quotas-pricing"
+    ],
+    [
+      "GitHub Student Pack",
+      "Sentry",
+      "Un año renovable, funciones Team, 50.000 errores y 100.000 transacciones según el catálogo. Detecta errores de React y Kotlin por versión. Desactiva grabaciones de sesión y filtra diarios, saldos y correos.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "GitHub Student Pack",
+      "Heroku · duración por confirmar",
+      "USD 13 al mes para probar el agente Node. GitHub indica 24 meses y Heroku indica 12 y exige tarjeta. Planifica con 12 y revisa el canje antes de activar. Evita excedentes y comprueba la fecha de cierre.",
+      "https://help.heroku.com/MV88YDXQ/how-do-i-sign-up-for-the-heroku-github-student-program"
+    ],
+    [
+      "GitHub Student Pack",
+      "1Password",
+      "Dos años con herramientas para desarrolladores. Separa credenciales de pruebas y producción. Evita incluir secretos en archivos versionados, en la APK o en variables públicas de Vite.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "Verificación académica",
+      "JetBrains Student Pack",
+      "Licencia gratuita para fines educativos con renovación sujeta a elegibilidad. Usa WebStorm para React e IntelliJ IDEA para Kotlin. Revisa la licencia antes de cualquier trabajo comercial.",
+      "https://www.jetbrains.com/community/education/"
+    ],
+    [
+      "GitHub Student Pack",
+      "Datadog",
+      "Cuenta Pro para 10 servidores por dos años. Si despliegas el agente, mide fallos de ejecución y latencia sin enviar el contenido de los informes. Para uso local bastan los registros del equipo.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "GitHub Student Pack",
+      "MongoDB Atlas",
+      "USD 50 en créditos y acceso a recursos de formación. Úsalo para ensayar consultas agregadas sobre datos ficticios. Mantén la sincronización actual con Firestore.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "GitHub Student Pack",
+      "Appwrite",
+      "Dos proyectos con límites equivalentes a Pro durante seis meses. Útil para evaluar autenticación en un entorno aislado si quieres comparar alternativas a Firebase.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "GitHub Student Pack",
+      "Dominios .TECH y .me",
+      "El catálogo ofrece registros de un año con socios distintos. Comprueba disponibilidad y tarifa de renovación antes de reservar un dominio para la web. Conserva el acceso autenticado.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "GitHub Student Pack",
+      "Polypane",
+      "Plan individual por un año. Comprueba en paralelo el diseño de filtros, tarjetas y tablas de la web en anchos de teléfono y escritorio.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "GitHub Student Pack",
+      "LambdaTest",
+      "Plan Live por un año. Comprueba manualmente inicio de sesión, modales y manejo del teclado en navegadores distintos. Prioriza BrowserStack si buscas automatizar.",
+      "https://education.github.com/pack"
+    ],
+    [
+      "Verificación académica",
+      "Notion Education",
+      "Plus gratuito para un espacio individual de un miembro con correo institucional elegible. Organiza decisiones, pruebas pendientes y fechas de renovación. Evita duplicar los registros personales de TrackMaster.",
+      "https://www.notion.com/product/notion-for-education"
+    ],
+    [
+      "Verificación académica",
+      "Google Skills",
+      "Los universitarios pueden solicitar 200 créditos para cursos y laboratorios. Practica permisos y despliegue de servicios. Estos créditos tienen fines de formación.",
+      "https://cloud.google.com/learn/training"
+    ],
+    [
+      "Acceso general",
+      "AWS Educate",
+      "Laboratorios de formación sin tarjeta para practicar almacenamiento y redes. Úsalos para aprender a desplegar el agente antes de mantener un servidor permanente.",
+      "https://aws.amazon.com/education/awseducate/"
+    ],
+    [
+      "Acceso institucional",
+      "Oracle Academy Cloud Program",
+      "Si tu universidad pertenece a Oracle Academy, pide a un docente que confirme el acceso del curso a máquinas virtuales, almacenamiento y bases de datos. El correo universitario por sí solo no basta. Ensaya el despliegue de Node con datos ficticios y revisa cuándo termina el acceso antes de depender de la máquina.",
+      "https://academy.oracle.com/en/solutions-cloud-program.html"
+    ]
+  ],
+  "reports": []
+}

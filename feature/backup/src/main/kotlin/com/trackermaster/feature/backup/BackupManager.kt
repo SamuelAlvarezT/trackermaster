@@ -27,6 +27,8 @@ class BackupManager @Inject constructor(
             setLocale(java.util.Locale.forLanguageTag(tag))
         }).getString(id)
     }
+    val encrypted=coordinator.encrypted
+    suspend fun changePassword(password:String)=withContext(Dispatchers.IO) { coordinator.changePassword(password) }
     val restorePreview=coordinator.preview
     suspend fun exportLocalZip(): File=coordinator.export()
     suspend fun exportToUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -40,8 +42,8 @@ class BackupManager @Inject constructor(
     suspend fun createInternal(): Result<String> = runCatching {
         exportLocalZip();message(P8R.string.p8_backup_ready)
     }
-    suspend fun importFromUri(uri: Uri): Result<String> = runCatching {
-        coordinator.prepare(uri);message(P8R.string.p8_backup_validated)
+    suspend fun importFromUri(uri: Uri,password:String?=null): Result<String> = runCatching {
+        coordinator.prepare(uri,password);message(P8R.string.p8_backup_validated)
     }
     suspend fun confirmRestore(): Result<Unit> = runCatching {
         cloudSync.prepareRestore()

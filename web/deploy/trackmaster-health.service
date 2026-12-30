@@ -1,0 +1,21 @@
+[Unit]
+Description=Comprobación manual de TrackMaster (solo lectura de Firebase)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/trackmaster
+StateDirectory=trackmaster
+Environment=TRACKMASTER_STATE_DIR=/var/lib/trackmaster
+Environment=TRACKMASTER_CONFIG=/etc/trackmaster/config.json
+Environment=TZ=America/Bogota
+LoadCredential=agent.json:/etc/trackmaster/agent.json
+ExecStart=/usr/bin/node --experimental-strip-types agent/cli.ts health
+TimeoutStartSec=2min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077

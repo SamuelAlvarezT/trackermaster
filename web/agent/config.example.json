@@ -3,5 +3,16 @@
   "ownerUid": "OWNER_UID",
   "agentUid": "SEPARATE_AGENT_UID",
   "secretFile": "C:/Users/YOUR_USER/.trackmaster-agent/secrets.dpapi",
-  "model": "gemini-2.5-flash-lite"
+  "model": "gemini-3.5-flash-lite",
+  "advancedModel": "gemini-3.8-flash",
+  "fallbackModel": "gemini-3.1-flash-lite",
+  "compare": false,
+  "allowGeminiReports": false,
+  "allowSpecialistReports": false,
+  "allowSemanticMemory": false,
+  "allowAntigravityAudit": false,
+  "dailyLimit": 6,
+  "memory": false,
+  "analyst": false,
+  "localModel": ""
 }
