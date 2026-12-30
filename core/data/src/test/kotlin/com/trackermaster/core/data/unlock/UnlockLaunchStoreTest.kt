@@ -38,16 +38,17 @@ class UnlockLaunchStoreTest {
         store.visible(eligible.token);assertTrue(store.wasVisible(eligible.token))
         assertTrue(store.acknowledge(eligible.token,eligible.destination))
         assertFalse(store.acknowledge(eligible.token,eligible.destination))
-        assertEquals((first+1)%6,store.settings.first().rotation)
+        val destinationCount = UnlockLaunchRules.destinations.size
+        assertEquals((first+1)%destinationCount,store.settings.first().rotation)
         val recovered=UnlockLaunchStore(context,clock)
         assertEquals("es",recovered.settings.first().localeTag)
-        assertEquals((first+1)%6,recovered.settings.first().rotation)
-        repeat(5) {
+        assertEquals((first+1)%destinationCount,recovered.settings.first().rotation)
+        repeat(destinationCount - 1) {
             recovered.screenOff();clock.elapsed+=30*60_000
             val next=recovered.unlocked()!!
             assertTrue(recovered.acknowledge(next.token,next.destination))
         }
-        assertEquals(first%6,recovered.settings.first().rotation)
+        assertEquals(first%destinationCount,recovered.settings.first().rotation)
         recovered.screenOff();clock.elapsed+=29*60_000
         assertNull(recovered.unlocked()) // short unlock ends that period
         clock.elapsed+=30*60_000;assertNull(recovered.unlocked()) // using the phone never opens it
@@ -56,7 +57,7 @@ class UnlockLaunchStoreTest {
         assertTrue(recovered.settings.first().enabled)
         recovered.screenOff();clock.elapsed+=180*60_000
         val once=recovered.unlocked()!! // six intervals still produce one request
-        assertEquals(first%6,recovered.settings.first().rotation)
+        assertEquals(first%destinationCount,recovered.settings.first().rotation)
         clock.elapsed+=120_001
         assertFalse(recovered.acknowledge(once.token,once.destination))
         recovered.configure(false,30,"es");recovered.screenOff();clock.elapsed+=30*60_000

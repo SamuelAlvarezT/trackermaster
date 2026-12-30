@@ -80,8 +80,11 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
                 }
             }
             BackupAttachments.prepare(context,image,payload,context.filesDir.canonicalPath,true)
-            SQLiteDatabase.openDatabase(image.path,null,SQLiteDatabase.OPEN_READWRITE).use { out -> triggers.forEach { out.execSQL(it) } }
-            val manifest=JSONObject().put("format",2).put("schema",21).put("created_at",System.currentTimeMillis())
+            val schemaVersion = SQLiteDatabase.openDatabase(image.path, null, SQLiteDatabase.OPEN_READWRITE).use { out ->
+                triggers.forEach { out.execSQL(it) }
+                out.version
+            }
+            val manifest=JSONObject().put("format",2).put("schema",schemaVersion).put("created_at",System.currentTimeMillis())
                 .put("files_root",context.filesDir.canonicalPath).put("tables",JSONObject(counts))
             val entries=JSONObject();var total=0L;var count=0
             val archive=if(password==null) temporary else File(folder,"private.zip")
@@ -139,16 +142,17 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
             val payload=File(folder,"files").apply { mkdirs() }
             val triggers=SQLiteDatabase.openDatabase(image.path,null,SQLiteDatabase.OPEN_READWRITE).use { SqliteSnapshot.detachTriggers(it) }
             BackupAttachments.prepare(context,image,payload,original?.optString("files_root")?.takeIf { it.isNotBlank() },false)
-            SQLiteDatabase.openDatabase(image.path,null,SQLiteDatabase.OPEN_READWRITE).use { source ->
+            val schemaVersion = SQLiteDatabase.openDatabase(image.path, null, SQLiteDatabase.OPEN_READWRITE).use { source ->
                 source.execSQL("UPDATE focus_runtime SET status='PAUSED',lastElapsedMs=0,bootCount=-1 WHERE status='RUNNING'")
                 source.execSQL("DELETE FROM money_planning_alerts") // Notifications are rebuilt for the restored ledger.
                 triggers.forEach { source.execSQL(it) }
                 SqliteSnapshot.validate(source)
+                source.version
             }
             File(image.path+"-wal").delete();File(image.path+"-shm").delete()
             File(payload,"datastore/unlock_launch_runtime.preferences_pb").delete()
             validatePreferences(payload)
-            val manifest=JSONObject().put("format",2).put("schema",21)
+            val manifest=JSONObject().put("format",2).put("schema",schemaVersion)
             val entries=JSONObject()
             folder.walkTopDown().filter { it.isFile && (it==image || it.path.startsWith(payload.path+File.separator)) }.forEach { file ->
                 val relative=file.relativeTo(folder).invariantSeparatorsPath
