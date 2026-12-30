@@ -108,7 +108,7 @@ class JournalViewModel @Inject constructor(private val repo: JournalRepository,p
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JournalScreen(vm: JournalViewModel = hiltViewModel()) {
+fun JournalScreen(vm: JournalViewModel = hiltViewModel(), initialEntryId: Long? = null) {
     val all by vm.all.collectAsStateWithLifecycle();val habits by vm.habits.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
     val moods by vm.moods.collectAsStateWithLifecycle();val error by vm.error.collectAsStateWithLifecycle();val busy by vm.busy.collectAsStateWithLifecycle()
@@ -136,7 +136,7 @@ fun JournalScreen(vm: JournalViewModel = hiltViewModel()) {
             } catch (e: Exception) { vm.error.value = e.message ?: "No se pudo leer el archivo" }
         }
     }
-    var editor by remember {mutableStateOf<JournalEntry?>(null)};var selectedId by remember {mutableStateOf<Long?>(null)}
+    var editor by remember {mutableStateOf<JournalEntry?>(null)};var selectedId by remember(initialEntryId) {mutableStateOf(initialEntryId)}
     var deleting by remember {mutableStateOf<JournalEntry?>(null)};var history by remember {mutableStateOf<Long?>(null)}
     val kind=if(tab==0) "PERSONAL" else "DREAM"
     val entries=all.filter { (it.deletedAt!=null)==trash && it.kind==kind && (!lucidOnly || it.lucid) && (!moodOnly || it.moodLevel!=null) &&

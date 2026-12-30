@@ -17,7 +17,7 @@ import com.trackermaster.core.database.entity.*
         HabitScheduleEntity::class,
         FocusRuntimeEntity::class,
         FocusHabitContributionEntity::class,
-        HabitEntity::class,
+        HabitEntity::class, HabitDetailStep::class, HabitDetailMark::class, HabitDetailNote::class, HabitTaskLink::class,
         HabitDynamicGoalEntity::class,
         HabitEventEntity::class, HabitEventDateEntity::class, HabitEventExclusionEntity::class,
         JournalTemplateEntity::class, JournalTemplateEntryEntity::class,
@@ -48,10 +48,11 @@ import com.trackermaster.core.database.entity.*
         MoneyInvestmentEntity::class,
         MoneyInvestmentEventEntity::class,
     ],
-    version = 20,
+    version = 22,
     exportSchema = true,
 )
 abstract class TrackermasterDatabase : RoomDatabase() {
+    abstract fun habitDetailDao(): HabitDetailDao
     abstract fun readingDao(): ReadingDao
     abstract fun journalEventsDao(): JournalEventsDao
     abstract fun habitDynamicGoalDao(): HabitDynamicGoalDao

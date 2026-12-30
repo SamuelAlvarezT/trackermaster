@@ -1,8 +1,12 @@
 package com.trackermaster.core.data.sync
 
 import android.database.Cursor
+import androidx.room.withTransaction
+import com.trackermaster.core.data.repository.LinkedHabitProgress
 import com.trackermaster.core.database.CloudSyncSchema
 import com.trackermaster.core.database.TrackermasterDatabase
+import com.trackermaster.core.domain.model.TaskDependencies
+import com.trackermaster.core.domain.model.TaskStepIdentity
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -54,32 +58,39 @@ class CloudSyncStore @Inject constructor(private val room: TrackermasterDatabase
     }
     fun complete(at: Long) { db.execSQL("UPDATE cloud_sync_state SET lastCompletedAt=? WHERE id=1", arrayOf(at)) }
 
-    fun applyTaskRequest(operation: String, action: String, activity: String, title: String, revision: Long): String {
-        val receipt = "plan/${identity().datasetId}/$operation"
-        db.beginTransaction()
-        try {
-            db.query("SELECT state FROM assistant_commands WHERE id=?", arrayOf(receipt)).use {
-                if (it.moveToFirst()) return it.getString(0)
+    suspend fun plannerStepIds(): Map<String, String> = buildMap {
+        for (task in room.taskDao().allTasks()) {
+            if (task.subtasksJson.isEmpty()) continue
+            val records = TaskStepIdentity.persistMissingIds(task.subtasksJson).split(TaskStepIdentity.RECORD_SEPARATOR)
+            records.forEachIndexed { index, record ->
+                val stepId = record.split(TaskStepIdentity.FIELD_SEPARATOR).getOrNull(3)
+                if (stepId != null && TaskStepIdentity.canShare(stepId)) put("${task.id}_$index", stepId)
             }
-            val clean = title.replace('\u001e', ' ').replace('\u001f', ' ').trim()
-            val applied = when (action) {
-                "create" -> if (clean.isBlank()) false else {
-                    db.execSQL("INSERT INTO tasks(title,completed,createdAtEpoch,subtasksJson,archived) VALUES (?,0,?,'',0)",
-                        arrayOf(clean, System.currentTimeMillis()))
-                    true
-                }
-                "complete", "reopen", "step", "edit" -> changeTask(action, activity, clean, revision)
-                else -> false
-            }
-            val result = if (applied) "applied" else "conflict"
-            db.execSQL("INSERT INTO assistant_commands(id,state,effectiveDay) VALUES (?,?,?)",
-                arrayOf(receipt, result, java.time.LocalDate.now().toString()))
-            db.setTransactionSuccessful()
-            return result
-        } finally { db.endTransaction() }
+        }
     }
 
-    private fun changeTask(action: String, activity: String, title: String, revision: Long): Boolean {
+    suspend fun applyTaskRequest(operation: String, action: String, activity: String, title: String, revision: Long): String = room.withTransaction {
+        val receipt = "plan/${identity().datasetId}/$operation"
+        db.query("SELECT state FROM assistant_commands WHERE id=?", arrayOf(receipt)).use {
+            if (it.moveToFirst()) return@withTransaction it.getString(0)
+        }
+        val clean = title.replace('\u001e', ' ').replace('\u001f', ' ').trim()
+        val applied = when (action) {
+            "create" -> if (clean.isBlank()) false else {
+                db.execSQL("INSERT INTO tasks(title,completed,createdAtEpoch,subtasksJson,archived) VALUES (?,0,?,'',0)",
+                    arrayOf(clean, System.currentTimeMillis()))
+                true
+            }
+            "complete", "reopen", "step", "edit" -> changeTask(action, activity, clean, revision)
+            else -> false
+        }
+        val result = if (applied) "applied" else "conflict"
+        db.execSQL("INSERT INTO assistant_commands(id,state,effectiveDay) VALUES (?,?,?)",
+            arrayOf(receipt, result, java.time.LocalDate.now().toString()))
+        result
+    }
+
+    private suspend fun changeTask(action: String, activity: String, title: String, revision: Long): Boolean {
         val id = activity.substringBefore('_').toLongOrNull() ?: return false
         val (key, raw) = db.query("SELECT ${CloudSyncSchema.keyExpression("tasks")},subtasksJson FROM tasks WHERE id=? AND archived=0 AND cancelledAtEpoch IS NULL",
             arrayOf(id)).use { if (!it.moveToFirst()) return false else it.getString(0) to it.getString(1) }
@@ -87,43 +98,101 @@ class CloudSyncStore @Inject constructor(private val room: TrackermasterDatabase
             arrayOf(documentId("tasks", key))).use { it.moveToFirst() && it.getLong(0) == revision }
         if (!current || db.query("SELECT 1 FROM cloud_sync_outbox WHERE tableName='tasks' AND recordKey=? LIMIT 1",
                 arrayOf(key)).use { it.moveToFirst() }) return false
-        if (action == "edit") return applyTaskDetails(id,title)
-        val done = action == "complete"
-        if (action == "step" || '_' in activity) {
-            val steps = if (raw.isEmpty()) mutableListOf() else raw.split('\u001e').toMutableList()
+        val edit = if (action == "edit") runCatching { org.json.JSONObject(title) }.getOrNull() ?: return false else null
+        val stableStep = if (edit?.has("completed") == true) {
+            edit.optString("stepId").takeIf(TaskStepIdentity::canShare) ?: return false
+        } else null
+        if (edit != null && stableStep == null) return applyTaskDetails(id, raw, edit)
+        val done = if (stableStep != null) edit?.opt("completed") as? Boolean ?: return false else action == "complete"
+        val now = System.currentTimeMillis()
+        if (action == "step" || '_' in activity || stableStep != null) {
+            val steps = if (raw.isEmpty()) mutableListOf() else TaskStepIdentity.persistMissingIds(raw).split('\u001e').toMutableList()
+            var oldCompletion: Long? = null
+            var newCompletion: Long? = null
             if (action == "step") {
-                if (title.isBlank()) return false
-                steps.add("$title\u001ffalse")
+                if (title.isBlank() || '_' in activity) return false
+                steps.add(listOf(title, "false", "", java.util.UUID.randomUUID().toString()).joinToString("\u001f"))
             } else {
-                val index = activity.substringAfter('_').toIntOrNull() ?: return false
+                val reference = activity.substringAfter('_')
+                val index = when {
+                    stableStep != null -> stepIndex(steps, stableStep)
+                    reference.startsWith("s") -> stepIndex(steps, reference.drop(1))
+                    else -> reference.toIntOrNull() ?: return false
+                }
                 if (index !in steps.indices) return false
                 val fields = steps[index].split('\u001f').toMutableList()
-                if (fields.size == 1) fields.add(done.toString()) else fields[1] = done.toString()
+                if (fields[0].isBlank()) return false
+                while (fields.size < 5) fields.add("")
+                oldCompletion = fields[4].toLongOrNull()
+                if (fields[1].toBoolean() == done) return true
+                newCompletion = now.takeIf { done }
+                fields[1] = done.toString()
+                fields[4] = newCompletion?.toString().orEmpty()
                 steps[index] = fields.joinToString("\u001f")
             }
             db.execSQL("UPDATE tasks SET subtasksJson=? WHERE id=?", arrayOf(steps.joinToString("\u001e"), id))
-        } else if (done) {
-            db.execSQL("UPDATE tasks SET completed=1,completedAtEpoch=? WHERE id=?", arrayOf(System.currentTimeMillis(), id))
+            LinkedHabitProgress.reconcile(room, id, listOfNotNull(oldCompletion, newCompletion))
         } else {
-            db.execSQL("UPDATE tasks SET completed=0,completedAtEpoch=NULL WHERE id=?", arrayOf(id))
+            val old = room.taskDao().taskById(id) ?: return false
+            if (old.completed == done) return true
+            val completion = now.takeIf { done }
+            room.taskDao().setCompletion(id, done, completion)
+            LinkedHabitProgress.reconcile(room, id, listOfNotNull(old.completedAtEpoch, completion))
         }
         return true
     }
 
-    private fun applyTaskDetails(id: Long, raw: String): Boolean {
-        val value = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return false
+    private fun stepIndex(steps: List<String>, stableId: String): Int =
+        steps.indexOfFirst { it.split('\u001f').getOrNull(3) == stableId }
+
+    private suspend fun applyTaskDetails(id: Long, subtasks: String, value: org.json.JSONObject): Boolean {
+        if (value.has("stepId")) {
+            val stableId = value.optString("stepId").takeIf(String::isNotBlank) ?: return false
+            if (!value.has("estimate")) return false
+            val estimate = readInteger(value, "estimate", 1440)
+            if (estimate == null && !value.isNull("estimate")) return false
+            val steps = TaskStepIdentity.persistMissingIds(subtasks).split('\u001e').toMutableList()
+            val index = stepIndex(steps, stableId)
+            if (index < 0) return false
+            val fields = steps[index].split('\u001f').toMutableList()
+            while (fields.size < 6) fields.add("")
+            fields[5] = estimate?.toString().orEmpty()
+            steps[index] = fields.joinToString("\u001f")
+            db.execSQL("UPDATE tasks SET subtasksJson=? WHERE id=?", arrayOf(steps.joinToString("\u001e"), id))
+            return true
+        }
+        if (value.has("prerequisites")) {
+            val items = value.optJSONArray("prerequisites") ?: return false
+            if (items.length() > TaskDependencies.LIMIT) return false
+            val ids = (0 until items.length()).map { index ->
+                (items.opt(index) as? String)?.toLongOrNull()?.takeIf { it > 0 } ?: return false
+            }
+            val dao = room.taskDao()
+            val graph = dao.allTasks().associate { it.id to TaskDependencies.decode(it.prerequisiteIds) }
+            if (!TaskDependencies.canSet(id, ids, graph)) return false
+            dao.updatePrerequisites(id, ids.takeIf { it.isNotEmpty() }?.joinToString(","))
+            return true
+        }
         val title = value.optString("title").trim()
         val priority = value.optString("priority")
         val project = value.optString("project").trim()
         val area = value.optString("area").trim()
         val day = value.optString("due").takeIf(String::isNotBlank)
-        val estimate = if (value.isNull("estimate")) null else value.optInt("estimate",-1)
+        val estimate = readInteger(value, "estimate", 1440)
         if (title.isBlank() || title.length > 250 || priority !in listOf("","Alta","Media","Baja") ||
-            project.length > 80 || area.length > 80 || (estimate != null && estimate !in 1..1440) ||
+            project.length > 80 || area.length > 80 || (estimate == null && !value.isNull("estimate")) ||
             (day != null && runCatching { java.time.LocalDate.parse(day) }.isFailure)) return false
-        db.execSQL("UPDATE tasks SET title=?,priority=?,project=?,area=?,plannedDate=?,estimatedMinutes=? WHERE id=?",
-            arrayOf(title,priority,project,area,day,estimate,id))
+        val impact = readInteger(value, "impact", 5)
+        val importance = readInteger(value, "importance", 5)
+        if (impact == null && !value.isNull("impact") || importance == null && !value.isNull("importance")) return false
+        db.execSQL("UPDATE tasks SET title=?,priority=?,project=?,area=?,plannedDate=?,estimatedMinutes=?,impact=CASE WHEN ? THEN ? ELSE impact END,importance=CASE WHEN ? THEN ? ELSE importance END WHERE id=?",
+            arrayOf(title,priority,project,area,day,estimate,if(value.has("impact")) 1 else 0,impact,if(value.has("importance")) 1 else 0,importance,id))
         return true
+    }
+
+    private fun readInteger(value: org.json.JSONObject, key: String, max: Int): Int? {
+        val number = (value.opt(key) as? Number)?.toDouble() ?: return null
+        return number.takeIf { it in 1.0..max.toDouble() && it % 1.0 == 0.0 }?.toInt()
     }
 
     /** Room update and receipt commit together; retries never apply a command twice. */

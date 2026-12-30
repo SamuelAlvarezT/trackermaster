@@ -32,6 +32,13 @@ import androidx.lifecycle.viewModelScope
 import com.trackermaster.core.data.repository.TaskRepository
 import com.trackermaster.core.domain.model.SubTask
 import com.trackermaster.core.domain.model.Task
+import com.trackermaster.core.domain.model.TaskOrdering
+import com.trackermaster.core.domain.model.TaskPriorityRules
+import com.trackermaster.core.domain.model.TaskHorizon
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -50,6 +57,9 @@ class TasksViewModel @Inject constructor(
     val cloud: com.trackermaster.core.data.sync.CloudSyncManager,
     val habits: com.trackermaster.core.data.repository.HabitRepository,
     val assistant: com.trackermaster.core.data.insights.TaskAssistant,
+    val decisionClient: com.trackermaster.core.data.insights.TaskDecisionClient,
+    val transcribeClient: com.trackermaster.core.data.insights.TaskTranscribeClient,
+    val life: com.trackermaster.core.data.insights.LifeRepository,
 ) : ViewModel() {
     val tasks = repo.observeAllTasks().stateIn(
         scope = viewModelScope,
@@ -90,12 +100,24 @@ class TasksViewModel @Inject constructor(
     fun updateDetails(task: Task) = viewModelScope.launch { repo.updateDetails(task) }
 
     fun toggleSubtask(task: Task, index: Int) {
+        val step = task.subtasks.getOrNull(index) ?: return
         viewModelScope.launch {
-            repo.editSubtasks(task.id) { steps -> steps.mapIndexed { i, subtask ->
-                if (i == index && task.subtasks.getOrNull(i) == subtask) subtask.copy(completed = !subtask.completed) else subtask
+            repo.editSubtasks(task.id) { steps -> steps.map { subtask ->
+                if (subtask.stableId == step.stableId && subtask.completed == step.completed) {
+                    subtask.copy(completed = !subtask.completed)
+                } else subtask
             } }
         }
     }
+
+    fun estimateStep(taskId: Long, stepId: String, minutes: Int?) = viewModelScope.launch {
+        repo.editSubtasks(taskId) { steps ->
+            steps.map { if (it.stableId == stepId) it.copy(estimatedMinutes = minutes) else it }
+        }
+    }
+
+    suspend fun savePrerequisites(task: Task, selected: List<Long>) =
+        repo.savePrerequisites(task.id, task.prerequisiteIds, selected)
 
     fun addSubtask(task: Task, title: String) {
         if (title.isBlank()) return
@@ -130,13 +152,76 @@ fun TasksScreen(
     var query by remember {mutableStateOf("")}
     var filtering by remember {mutableStateOf(false)}
     var filter by remember {mutableStateOf("Pendientes")}
-    var order by remember {mutableStateOf("Recientes")}
+    var horizon by remember { mutableStateOf<TaskHorizon?>(null) }
+    var order by remember {mutableStateOf("Recomendada")}
+    val autoDecision by vm.decisionClient.automatic.collectAsStateWithLifecycle()
+    val fallbackDecision by vm.decisionClient.fallback.collectAsStateWithLifecycle()
+    val decisionConfigured by vm.decisionClient.configured.collectAsStateWithLifecycle()
+    var confirmAuto by remember { mutableStateOf(false) }
+    var confirmFallback by remember { mutableStateOf(false) }
+    var rankings by remember { mutableStateOf<Map<Task,TaskOrdering>>(emptyMap()) }
+    var decisionBusy by remember { mutableStateOf(false) }
+    var decisionStatus by remember { mutableStateOf(vm.decisionClient.summary()) }
+    var today by remember { mutableStateOf(LocalDate.now(java.time.ZoneId.of("America/Bogota"))) }
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while(true) { today=LocalDate.now(java.time.ZoneId.of("America/Bogota")); delay(60_000) }
+        }
+    }
+    LaunchedEffect(tasks,today,autoDecision,fallbackDecision,decisionConfigured,lifecycle) {
+        rankings=emptyMap()
+        if(!autoDecision || !decisionConfigured)return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(800)
+            while(true) {
+                decisionBusy=true
+                try {
+                    for(task in TaskPriorityRules.ordered(tasks,today).filter { !it.completed && !it.archived && it.cancelledAtEpoch==null }) {
+                        val result=vm.decisionClient.order(task,today)
+                        if(result!=null) rankings=rankings+(task to result)
+                        decisionStatus=vm.decisionClient.summary()
+                    }
+                } finally { decisionBusy=false }
+                // Refresh after a quota day rolls over or a temporary error clears.
+                delay(15*60*1000L)
+            }
+        }
+    }
+    if(confirmAuto) AlertDialog(onDismissRequest={confirmAuto=false},title={Text("Decision 2 automático")},
+        text={Text("Google Gemini recibirá títulos de tareas y subtareas pendientes, fecha relativa, prioridad, estimación y progreso. No se envían notas, diario, finanzas, identificadores ni fechas exactas. Solo se reorganiza la vista, sin modificar registros. Hasta 24 consultas diarias en este teléfono. Confirma Free Tier y cuota antes de activar. Evita incluir información confidencial en títulos.")},
+        confirmButton={TextButton({vm.decisionClient.setAutomatic(true);order="Recomendada";confirmAuto=false}){Text("Activar y autorizar")}},
+        dismissButton={TextButton({confirmAuto=false}){Text("Cancelar")}})
+    if(confirmFallback) AlertDialog(onDismissRequest={confirmFallback=false},title={Text("Respaldo con Decision 1")},
+        text={Text("Si Decision 2 no está disponible, Gemini Decision 1 podrá recibir la misma información autorizada: títulos de tareas y subtareas pendientes, fecha relativa, prioridad, estimación y progreso. No recibe notas, diario, finanzas, identificadores ni fechas exactas. Ambas versiones comparten el límite diario del teléfono. Confirma Free Tier antes de activar.")},
+        confirmButton={TextButton({vm.decisionClient.setFallback(true);confirmFallback=false}){Text("Autorizar respaldo")}},
+        dismissButton={TextButton({confirmFallback=false}){Text("Cancelar")}})
     var category by remember { mutableStateOf<Pair<String,String>?>(null) }
     val assistantStatus by vm.assistant.status.collectAsStateWithLifecycle()
+    var matrixOpen by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf<Task?>(null) }
+    var dependenciesFor by remember { mutableStateOf<Task?>(null) }
+    var goalsFor by remember { mutableStateOf<Task?>(null) }
+    var estimating by remember { mutableStateOf<Pair<Long, SubTask>?>(null) }
+    if (matrixOpen) TaskImpactDialog(tasks, { matrixOpen = false }) { task -> matrixOpen = false; details = task }
     var promptFor by remember { mutableStateOf<Task?>(null) }
     details?.let { task ->
-        TaskDetailsDialog(task,{details=null}) { updated -> vm.updateDetails(updated); details=null }
+        val current = tasks.find { it.id == task.id } ?: task
+        TaskDetailsDialog(current, tasks, vm.decisionClient, { details = null },
+            { dependenciesFor = current }, { goalsFor = current }) { updated ->
+            vm.updateDetails(updated)
+            details = null
+        }
+    }
+    dependenciesFor?.let { task ->
+        TaskDependenciesDialog(task, tasks, { dependenciesFor = null }) { selected -> vm.savePrerequisites(task, selected) }
+    }
+    goalsFor?.let { task -> TaskGoalsDialog(task, vm.life) { goalsFor = null } }
+    estimating?.let { (taskId, step) ->
+        StepEstimateDialog(step, { estimating = null }) { minutes ->
+            vm.estimateStep(taskId, step.stableId, minutes)
+            estimating = null
+        }
     }
     promptFor?.let { task -> TaskPromptDialog(task,vm.assistant) { promptFor=null } }
     fun categoryValue(task: Task, name: String) = when(name) {
@@ -144,8 +229,11 @@ fun TasksScreen(
         "Proyecto" -> task.project
         else -> task.priority
     }
+    val byId = tasks.associateBy { it.id }
     val visible=tasks.filter { task -> category?.let { (name,value) -> categoryValue(task,name)==value } != false }.filter {
-        listOf(it.title,it.project,it.area,it.priority,it.estimatedMinutes?.toString().orEmpty()).any { field -> field.contains(query,true) } && when(filter) {
+        (horizon == null || TaskHorizon.of(it.plannedDate, today) == horizon) &&
+        (listOf(it.title,it.project,it.area,it.priority,it.estimatedMinutes?.toString().orEmpty()).any { field -> field.contains(query,true) } ||
+            it.subtasks.any { step -> step.title.contains(query, true) }) && when(filter) {
         "Pendientes" -> !it.archived && !it.completed;"Completadas" -> !it.archived && it.completed
         "Archivadas" -> it.archived
         "Vencidas" -> !it.archived && !it.completed && it.plannedDate?.let { d ->runCatching {java.time.LocalDate.parse(d)<java.time.LocalDate.now()}.getOrDefault(false)}==true
@@ -154,6 +242,7 @@ fun TasksScreen(
         "Título" -> list.sortedBy {it.title.lowercase()}
         "Vencimiento" -> list.sortedBy {it.plannedDate ?: "9999"}
         "Prioridad" -> list.sortedBy { listOf("Alta","Media","Baja","").indexOf(it.priority) }
+        "Recomendada" -> TaskPriorityRules.ordered(list,today,if(autoDecision) rankings else emptyMap())
         "Proyecto" -> list.sortedBy {it.project.lowercase()}
         "Área" -> list.sortedBy {it.area.lowercase()}
         "Estimación" -> list.sortedBy {it.estimatedMinutes ?: Int.MAX_VALUE}
@@ -176,11 +265,16 @@ fun TasksScreen(
             TopAppBar(
                 title = { Text("Tasks") },actions={
                     TextButton({ showAgenda = true }) { Text("Agenda") }
+                    TextButton({ matrixOpen = true }) { Text("Matriz") }
                     IconButton({search=!search}) {Icon(Icons.Default.Search,"Buscar tareas")}
                     Box {IconButton({filtering=true}) {Icon(Icons.Default.FilterList,"Filtrar y ordenar")}
                         DropdownMenu(filtering,{filtering=false}) {
                             listOf("Todas","Pendientes","Completadas","Archivadas","Vencidas").forEach {f ->DropdownMenuItem(text={Text(f)},onClick={filter=f;filtering=false})}
-                            listOf("Recientes","Título","Vencimiento","Prioridad","Proyecto","Área","Estimación").forEach {o ->DropdownMenuItem(text={Text("Ordenar: $o")},onClick={order=o;filtering=false})}
+                            DropdownMenuItem(text = { Text("Cualquier fecha de entrega") }, onClick = { horizon = null; filtering = false })
+                            TaskHorizon.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text("Entrega · ${option.label}") }, onClick = { horizon = option; filtering = false })
+                            }
+                            listOf("Recientes","Título","Vencimiento","Prioridad","Recomendada","Proyecto","Área","Estimación").forEach {o ->DropdownMenuItem(text={Text("Ordenar: $o")},onClick={order=o;filtering=false})}
                             if (category != null) DropdownMenuItem(text={Text("Quitar filtro de clasificación")},onClick={category=null;filtering=false})
                             listOf("Prioridad","Proyecto","Área").forEach { name ->
                                 tasks.map { categoryValue(it,name) }.filter(String::isNotBlank).distinct().sorted().forEach { value ->
@@ -201,8 +295,22 @@ fun TasksScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text("Filtro: $filter" + (category?.let { " · ${it.second}" } ?: ""), style = MaterialTheme.typography.labelLarge)
+            Text(listOfNotNull(filter, horizon?.label, category?.second).joinToString(" · "), style = MaterialTheme.typography.labelLarge)
             assistantStatus?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+            Row(verticalAlignment=Alignment.CenterVertically, modifier=Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Orden automático · Decision 2",style=MaterialTheme.typography.labelLarge)
+                    Text(if(!decisionConfigured) "Configura Gemini en Ajustes" else if(!autoDecision) "Orden local por fecha y prioridad" else if(decisionBusy) "Organizando tareas y subtareas…" else "$decisionStatus · ${rankings.size} tareas con decisión",style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked=autoDecision,onCheckedChange={enabled -> if(enabled) confirmAuto=true else vm.decisionClient.setAutomatic(false)},enabled=decisionConfigured || autoDecision)
+            }
+            if(autoDecision) Row(verticalAlignment=Alignment.CenterVertically, modifier=Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Respaldo · Decision 1",style=MaterialTheme.typography.labelLarge)
+                    Text("Solo cuando Decision 2 no está disponible",style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked=fallbackDecision,onCheckedChange={enabled -> if(enabled) confirmFallback=true else vm.decisionClient.setFallback(false)},enabled=decisionConfigured || fallbackDecision)
+            }
             if(search) OutlinedTextField(query,{query=it},label={Text("Buscar tareas")},modifier=Modifier.fillMaxWidth())
             // Task input row
             Row(
@@ -236,6 +344,7 @@ fun TasksScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VoiceTitleButton(vm.transcribeClient, enabled = newTaskText.isBlank()) { newTaskText = it }
                 TextButton(onClick = { choosingNewDate = true }) { Text(newTaskDate?.toString() ?: "Sin fecha") }
                 TextButton(onClick = { choosingNewTime = true }) { Text(taskTimeLabel(newTaskTime)) }
             }
@@ -263,6 +372,8 @@ fun TasksScreen(
                     items(visible, key = { it.id }) { task ->
                         TaskRow(
                             task = task,
+                            transcribeClient = vm.transcribeClient,
+                            ordering = if(autoDecision && order=="Recomendada") rankings[task] else null,
                             initiallyExpanded = task.id == initialTaskId,
                             onToggle = { vm.toggleTask(task) },
                             onDelete = { vm.deleteTask(task) },
@@ -272,6 +383,8 @@ fun TasksScreen(
                             onPlan = { day -> vm.planTask(task, day) },
                             onTime = { minutes -> vm.setTime(task, minutes) },
                             onDetails = { details=task },
+                            onEstimateStep = { step -> estimating = task.id to step },
+                            pendingDependencies = task.prerequisiteIds.count { byId[it]?.completed != true },
                             onPrompt = { promptFor=task },
                         )
                     }
@@ -294,6 +407,10 @@ fun TaskRow(
     initiallyExpanded: Boolean = false,
     onDetails: (() -> Unit)? = null,
     onPrompt: (() -> Unit)? = null,
+    ordering: TaskOrdering? = null,
+    transcribeClient: com.trackermaster.core.data.insights.TaskTranscribeClient? = null,
+    onEstimateStep: ((SubTask) -> Unit)? = null,
+    pendingDependencies: Int = 0,
 ) {
     var expanded by remember(task.id, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     var subtaskText by remember { mutableStateOf("") }
@@ -351,7 +468,7 @@ fun TaskRow(
                         Text(listOfNotNull(task.plannedDate, task.plannedTimeMinutes?.let(::taskTimeLabel)).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    val details = listOfNotNull(task.priority,task.area,task.project,task.estimatedMinutes?.let { "$it min" })
+                    val details = listOfNotNull(task.priority,task.area,task.project,task.estimatedMinutes?.let { "$it min" },task.impact?.let { "Impacto $it/5" },task.importance?.let { "Importancia $it/5" })
                         .filter { it.isNotBlank() }
                     if (details.isNotEmpty()) Text(details.joinToString(" · "),style=MaterialTheme.typography.labelSmall)
                 }
@@ -373,6 +490,9 @@ fun TaskRow(
                     )
                 }
             }
+            if (!task.completed && pendingDependencies > 0) {
+                Text("Dependencias pendientes · $pendingDependencies", style = MaterialTheme.typography.labelSmall)
+            }
             if (task.subtasks.isNotEmpty()) {
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -382,7 +502,8 @@ fun TaskRow(
             }
             AnimatedVisibility(expanded) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    task.subtasks.forEachIndexed { index, subtask ->
+                    TaskPriorityRules.orderedSteps(task,ordering).forEach { index ->
+                        val subtask=task.subtasks[index]
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = subtask.completed, onCheckedChange = { onToggleSubtask(index) })
                             Text(
@@ -390,6 +511,11 @@ fun TaskRow(
                                 textDecoration = if (subtask.completed) TextDecoration.LineThrough else null,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (onEstimateStep != null) {
+                                TextButton({ onEstimateStep(subtask) }) {
+                                    Text(subtask.estimatedMinutes?.let { "$it min" } ?: "Estimar")
+                                }
+                            }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -400,6 +526,7 @@ fun TaskRow(
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
+                        if (transcribeClient != null) VoiceTitleButton(transcribeClient, enabled = subtaskText.isBlank()) { subtaskText = it }
                         IconButton(onClick = {
                             onAddSubtask(subtaskText)
                             subtaskText = ""

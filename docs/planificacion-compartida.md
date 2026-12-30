@@ -12,9 +12,55 @@ La agenda referencia las tareas y pasos de Android. El PC permite elegirlos para
 
 El PC deja las solicitudes en `users/{uid}/plans/{dataset}/requests`. Al estar en primer plano, Android revisa las solicitudes aproximadamente cada 30 segundos después de sincronizar. Una transacción local guarda cada cambio junto con el comprobante de la operación. Si se interrumpe el envío de la confirmación, el teléfono puede repetirla sin duplicar la tarea. Si la tarea cambió de versión o hay una edición local pendiente, se comunica un conflicto para que el usuario revise la versión reciente. La tarea aparece en el PC cuando Android publica el registro. La cola de solicitudes y los reportes de progreso también dependen de la disponibilidad de Firebase.
 
-Las elecciones y las reservas se guardan en `users/{uid}/plans/{dataset}/entries`. Cada elección tiene una clave por día y actividad. Las reservas tienen claves independientes. Una transacción comprueba la revisión antes de editar o borrar. Hace falta conexión para guardar. La lista heredada admite añadir y marcar pasos. Se usa su posición dentro de la tarea para identificarlos mientras se migra a identificadores estables. Antes de permitir reordenarlos o eliminarlos individualmente, hay que migrar también sus referencias. Una restauración que cambie el conjunto de datos aísla la agenda anterior y requiere un proceso de recuperación de esos vínculos.
+Las elecciones y las reservas se guardan en `users/{uid}/plans/{dataset}/entries`. Cada elección tiene una clave por día y actividad. Las reservas tienen claves independientes. Una transacción comprueba la revisión antes de editar o borrar. Los pasos usan identificadores estables y las elecciones conservan la clave original por compatibilidad. Una restauración que cambie el conjunto de datos aísla la agenda anterior y requiere un proceso de recuperación de esos vínculos.
 
 La disponibilidad web parte de una jornada editable de 08:00 a 18:00, por sesión, y descuenta la unión de los bloques del día. Los horarios son locales, con el supuesto de que ambos dispositivos comparten zona horaria. La semana permite alternar entre vista compacta y por horas. Al arrastrar un bloque se abre la edición con intervalos de 15 minutos. Se comprueban los cruces de la semana visible y se guarda solo al confirmar. Quedan pendientes las series recurrentes y el manejo de zonas distintas.
+
+## Lista maestra en Room 22, Android y PC
+
+- Impacto e importancia admiten valores de 1 a 5 o pueden quedar sin valorar. La urgencia sigue la fecha de entrega. La matriz considera alto un impacto de 4 o 5 y bajo un esfuerzo de hasta 60 minutos. Las tareas sin ambos datos se agrupan juntas.
+- Cada paso admite su propia estimación de 1 a 1440 minutos. Elegir una actividad para un día propone su estimación y conserva la entrega. Proyecto y área ofrecen los nombres ya usados y permiten escribir uno nuevo. Los filtros cubren entregas vencidas, ese día, los siete siguientes, el resto del mes, más adelante y sin fecha.
+- Las dependencias se guardan entre tareas. Android valida el grafo completo dentro de la transacción, tanto para ediciones locales como para solicitudes de PC. Desde Android se pueden vincular tareas con objetivos existentes de tipo «Tareas completadas».
+- Room conserva los identificadores de pasos existentes y convierte el identificador implícito `legacy-índice` en un valor guardado. Android y PC resuelven documentos antiguos y documentos con `stepId`. Las reglas actualizadas admiten añadir el identificador a una reserva o elección existente con una revisión nueva, conservando la fecha, el horario y la clave de la elección. Android recorre las entradas existentes en páginas cada vez que abre el cliente con sincronización activa. Con las reglas anteriores se conserva el formato posicional. El reordenamiento y la eliminación individual requieren desplegar las reglas y verificar la migración en ambos equipos.
+
+Archivos de esta fase.
+
+- Pantallas Android · `TasksScreens.kt`, `TaskDetailsDialogs.kt`, `TaskImpactDialog.kt` y `PlannerScreen.kt`.
+- Dominio y Room · `Models.kt`, `TaskImpactMatrix.kt`, `TaskPlanning.kt`, `Entities.kt`, `Daos.kt`, `TaskPlanningMigration.kt`, `TrackermasterDatabase.kt` y esquema exportado `22.json`.
+- Persistencia y sincronización · `Mappers.kt`, `Repositories.kt`, `LifeRepository.kt`, `CloudSyncStore.kt`, `CloudSyncManager.kt`, `PlannerRepository.kt`, `DataModule.kt`, `BackupCoordinator.kt`, `RestoreBootstrap.kt` y `firestore.rules`.
+- PC · `Planner.tsx`, `planner.css` y `task-impact.ts`.
+- Pruebas · `TaskImpactMatrixTest.kt`, `PlanningMigrationTest.kt`, `CloudSyncStoreTest.kt`, `Planner.test.ts`, `App.test.tsx`, `task-impact.test.ts` y `firestore.rules.test.ts`.
+
+Validación de esta fase.
+
+- PC compiló con TypeScript y Vite. Pasaron 156 pruebas web y 20 pruebas de reglas en el emulador de Firestore.
+- Android generó el esquema Room 22 y compiló el APK. Pasaron 138 pruebas de dominio, 3 de migraciones Room y 9 del almacén de sincronización. La prueba 21→22 conservó la fecha, el esfuerzo y el vínculo de hábito de una tarea de prueba.
+- El Samsung A33 aceptó la actualización sobre la instalación existente con `adb install -r`. Coincidieron el certificado y el hash del APK. Se abrieron Tasks y la matriz de impacto y esfuerzo desde el teléfono.
+- Las reglas de migración se publicaron en Firestore. La agenda de la cuenta estaba vacía, tanto en el conjunto activo como en los anteriores. Android migró una elección de prueba de 37 min y una reserva de 09:13 a 09:36. En el Samsung y en Brave se comprobó que ambas seguían asociadas al mismo paso. Firestore confirmó que se conservaron sus claves, fecha y duración. Los dos registros temporales se retiraron y se confirmó que la agenda volvió a quedar vacía. El vínculo con objetivos personales está disponible desde Android.
+
+## Fase 2. Orden, importancia y carga diaria
+
+- El orden manual y la marca «Importante» se comparten mediante el documento del día. Las elecciones y los bloques conservan sus propias claves y revisiones. La agenda existente sigue disponible con las reglas anteriores y habilita estos controles cuando puede leer el documento del día.
+- La carga muestra los minutos ocupados, el esfuerzo pendiente sin reservar y el tiempo disponible o la sobrecarga. Se cuentan una sola vez los minutos ocupados. Un cruce entre actividades diferentes ocupa calendario, pero esos minutos no descuentan el esfuerzo de ninguna de las dos. Android usa una jornada de 08:00 a 18:00 y PC conserva su jornada editable.
+- Las sugerencias locales consideran la urgencia, el impacto, la importancia, las dependencias y el esfuerzo. Se presentan para revisión antes de elegir la actividad.
+- Las reglas de orden e importancia del documento del día se publicaron y se verificaron contra las reglas activas. El primer APK de la Fase 2 se instaló en el Samsung A33 con `adb install -r` y coincidieron firma y hash.
+
+### Reprogramar, revisar y trabajar sin conexión
+
+- Reprogramar propone el día siguiente y permite elegir otro. Mueve la elección y su marca de importancia en una transacción, conserva la entrega y las reservas, y avisa si el destino ya tiene la actividad, está cerrado o queda después de la entrega. En PC también se avisa de sobrecarga cuando el destino está en la semana visible.
+- El cierre diario guarda las actividades hechas, pendientes y sin estado disponible, además de los minutos previstos y pendientes. Se puede reabrir el día para editar las elecciones. El calendario conserva su edición independiente.
+- Android calcula los hábitos pendientes con sus excepciones y metas vigentes. PC recibe un resumen por identificador y muestra cada hábito una vez. Los hábitos con duración aportan al cálculo de carga. Los demás se indican sin estimación de tiempo.
+- Las elecciones nuevas se guardan en el dispositivo sin conexión. Se reintentan cuando TrackMaster vuelve a conectarse, con una clave por fecha y actividad. Si la cuenta ya tiene una elección diferente, la copia local queda señalada para revisión o descarte. La edición y eliminación de registros sincronizados, la reprogramación y el cierre usan transacciones con conexión.
+
+## Fase 3. Calendario compartido
+
+- Las vistas de día, semana y mes muestran los mismos bloques de TrackMaster. Desde el mes se puede abrir un día. En Android se mueve un bloque desde «Editar o mover». PC conserva el arrastre en la vista por horas y permite confirmar la fecha y la hora antes de aplicar el cambio.
+- Un bloque puede ser fijo o flexible y clasificarse como estudio, trabajo, descanso o general. Las reservas siguen enlazadas a la tarea o al paso. Un hueco sugerido se calcula dentro de la jornada y se aplica cuando se guarda el bloque.
+- Las series son diarias, de lunes a viernes, semanales o mensuales, con fin opcional. Una serie mensual del día 31 omite los meses que carecen de ese día. Se puede editar la serie, mover u omitir una ocurrencia o terminarla desde una fecha. Mover una ocurrencia guarda su excepción y su bloque nuevo en una sola transacción.
+- En Android, «Agenda del dispositivo» reutiliza el acceso de solo lectura del Centro de Contexto Digital. En PC, el Centro de Contexto abre archivos `.ics` en la pestaña. Los eventos externos cuentan para huecos y cruces según su disponibilidad. El archivo y los títulos externos se consultan localmente en cada dispositivo.
+- La jornada inicial es de 08:00 a 18:00 y se guarda en cada dispositivo. Los bloques compartidos usan las horas locales. Los eventos externos con zona horaria conocida se muestran en la hora local del dispositivo.
+- Pasaron 167 pruebas de PC, 143 pruebas unitarias de Android y 24 pruebas del emulador de Firestore. Se verificó en el emulador que mover una ocurrencia conserva su vínculo con el paso y el horario de la serie. Brave abrió la compilación de PC en un perfil aislado. Las reglas activas se cotejaron con la versión probada.
+- El APK del Samsung se actualizó sobre la instalación existente, con comprobación de firma y hash. En el teléfono se recorrieron las vistas de día, semana y mes y se abrió el menú de recurrencia. La cita de prueba se canceló.
 
 ## Qué se puede aprovechar
 

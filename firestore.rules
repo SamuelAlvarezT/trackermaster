@@ -25,6 +25,20 @@ service cloud.firestore {
     function agentReadable(kind) {
       return kind in ['habits','habit_logs','tasks','focus_sessions','transactions','accounts','budgets','journal_metrics'];
     }
+    // Cloud catalog publisher is a distinct, least-privilege identity.
+    function isCatalogAgent(uid) {
+      let path = /databases/$(database)/documents/privateCloud/catalogAgent;
+      let ownerPath = /databases/$(database)/documents/privateCloud/owner;
+      let agentPath = /databases/$(database)/documents/privateCloud/agent;
+      return request.auth != null && exists(path)
+        && get(path).data.ownerUid == uid && get(path).data.uid == request.auth.uid
+        && exists(ownerPath) && get(ownerPath).data.uid == uid
+        && request.auth.uid != uid
+        && (!exists(agentPath) || get(agentPath).data.uid != request.auth.uid);
+    }
+    function isCurrentDataset(uid, dataset) {
+      return get(/databases/$(database)/documents/users/$(uid)/meta/sync).data.datasetId == dataset;
+    }
     match /privateCloud/{document} { allow read, write: if false; }
     match /users/{uid}/writerProof/{token} {
       // Create-only proofs: permitting an update would let a reader refresh an old secret.
@@ -36,6 +50,7 @@ service cloud.firestore {
     }
     match /users/{uid}/meta/sync {
       allow read: if isOwner(uid) || isAgent(uid);
+      allow get: if isCatalogAgent(uid);
       allow create, update: if isOwner(uid) && proofValid(uid, request.resource.data.writeToken)
         && request.resource.data.keys().hasOnly(['schemaVersion','datasetId','lastCompletedAt','writeToken'])
         && request.resource.data.schemaVersion == 1
@@ -65,30 +80,102 @@ service cloud.firestore {
         && request.resource.data.status in ['applied','conflict']
         && proofValid(uid, request.resource.data.writeToken);
     }
+    function calendarClassification(p) {
+      return (!('category' in p) || p.category in ['general','study','work','rest'])
+        && (!('flexible' in p) || p.flexible is bool)
+        && (p.kind == 'block' || (!('category' in p) && !('flexible' in p)));
+    }
+    function calendarActivity(p) {
+      return p.activity is string && p.activity.size() <= 80
+        && (!('stepId' in p) || (p.activity.matches('[0-9]+_[0-9]+')
+          && p.stepId is string && p.stepId.matches('[A-Za-z0-9-]{1,48}')))
+        && p.title is string && p.title.size() <= 250
+        && ((p.activity.matches('[0-9]+(_[0-9]+)?') && p.title == '')
+          || (p.kind == 'block' && p.activity == '' && p.title.size() > 0));
+    }
     match /users/{uid}/plans/{dataset}/entries/{entry} {
       function validPlan() {
         let p = request.resource.data;
-        return p.keys().hasOnly(['day','activity','title','start','minutes','revision','kind'])
+        return p.keys().hasOnly(['day','activity','title','start','minutes','revision','kind','stepId','category','flexible'])
           && p.day is string && p.day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
-          && p.activity is string && p.activity.size() <= 80
-          && p.title is string && p.title.size() <= 250
+          && calendarActivity(p) && calendarClassification(p)
           && p.minutes is int && p.minutes >= 1 && p.minutes <= 1440
           && p.start is int && p.revision is int
           && ((p.kind == 'choice' && p.start == -1 && entry == p.day + '_' + p.activity)
-            || (p.kind == 'block' && p.start >= 0 && p.start + p.minutes <= 1440))
-          && ((p.activity.matches('[0-9]+(_[0-9]+)?') && p.title == '')
-            || (p.kind == 'block' && p.activity == '' && p.title.size() > 0));
+            || (p.kind == 'block' && p.start >= 0 && p.start + p.minutes <= 1440));
       }
       function currentPlan() {
         return isOwner(uid) && get(/databases/$(database)/documents/users/$(uid)/meta/sync).data.datasetId == dataset;
       }
+      function agendaClosed(day) {
+        let plan = /databases/$(database)/documents/users/$(uid)/plans/$(dataset)/days/$(day);
+        return exists(plan) && get(plan).data.get('review', null) != null;
+      }
       allow read: if currentPlan();
-      allow create: if currentPlan() && validPlan() && request.resource.data.revision == 1;
+      allow create: if currentPlan() && validPlan() && request.resource.data.revision == 1
+        && (request.resource.data.kind == 'block' || !agendaClosed(request.resource.data.day));
       allow update: if currentPlan() && validPlan()
         && request.resource.data.revision == resource.data.revision + 1
         && request.resource.data.kind == resource.data.kind
-        && request.resource.data.activity == resource.data.activity;
-      allow delete: if currentPlan();
+        && request.resource.data.activity == resource.data.activity
+        && (!('stepId' in resource.data) || request.resource.data.stepId == resource.data.stepId)
+        && (!('category' in resource.data) || 'category' in request.resource.data)
+        && (!('flexible' in resource.data) || 'flexible' in request.resource.data)
+        && (resource.data.kind == 'block' || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stepId','revision'])
+          || !agendaClosed(resource.data.day));
+      allow delete: if currentPlan() && (resource.data.kind == 'block' || !agendaClosed(resource.data.day));
+    }
+    match /users/{uid}/plans/{dataset}/calendar_series/{series} {
+      function calendarOwner() {
+        return isOwner(uid) && isCurrentDataset(uid, dataset);
+      }
+      function validSeries() {
+        let p = request.resource.data;
+        return p.keys().hasOnly(['day','activity','title','start','minutes','revision','kind','stepId','category','flexible','repeat','until','skipped'])
+          && p.kind == 'block' && calendarActivity(p) && calendarClassification(p)
+          && p.day is string && p.day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && p.repeat in ['daily','weekdays','weekly','monthly']
+          && (p.until == null || (p.until is string && p.until.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}') && p.until >= p.day))
+          && p.skipped is list && p.skipped.size() <= 500
+          && p.start is int && p.minutes is int && p.start >= 0 && p.minutes >= 1 && p.start + p.minutes <= 1440
+          && p.revision is int;
+      }
+      allow read, delete: if calendarOwner();
+      allow create: if calendarOwner() && validSeries() && request.resource.data.revision == 1;
+      allow update: if calendarOwner() && validSeries()
+        && request.resource.data.revision == resource.data.revision + 1
+        && request.resource.data.activity == resource.data.activity
+        && (!('stepId' in resource.data) || request.resource.data.stepId == resource.data.stepId);
+    }
+    match /users/{uid}/plans/{dataset}/days/{day} {
+      function currentDayOwner() {
+        return isOwner(uid) && isCurrentDataset(uid, dataset);
+      }
+      function validDailyPlan() {
+        let p = request.resource.data;
+        return p.keys().hasOnly(['day','order','important','revision','review'])
+          && p.day == day && day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && p.order is list && p.order.size() <= 500
+          && p.important is list && p.important.size() <= 500
+          && p.revision is int && validReview(p.get('review', null));
+      }
+      function validReview(r) {
+        return r == null || (r is map
+          && r.keys().hasOnly(['closedAt','completed','pending','unavailable','plannedMinutes','pendingMinutes'])
+          && (r.closedAt == request.time || (resource != null && resource.data.get('review', null) == r))
+          && r.completed is int && r.completed >= 0 && r.completed <= 500
+          && r.pending is int && r.pending >= 0 && r.pending <= 500
+          && r.unavailable is int && r.unavailable >= 0 && r.unavailable <= 500
+          && r.plannedMinutes is int && r.plannedMinutes >= 0 && r.plannedMinutes <= 720000
+          && r.pendingMinutes is int && r.pendingMinutes >= 0 && r.pendingMinutes <= r.plannedMinutes);
+      }
+      allow read: if currentDayOwner();
+      allow create: if currentDayOwner() && validDailyPlan() && request.resource.data.revision == 1;
+      allow update: if currentDayOwner() && validDailyPlan()
+        && request.resource.data.revision == resource.data.revision + 1
+        && (resource.data.get('review', null) == null ||
+          ('review' in request.resource.data && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['review','revision'])));
+      allow delete: if false;
     }
     match /users/{uid}/meta/progress {
       allow read: if isOwner(uid);
@@ -114,6 +201,29 @@ service cloud.firestore {
       // Deletions are versioned tombstones, preventing delayed retries from resurrecting records.
       allow delete: if false;
     }
+    match /users/{uid}/datasets/{dataset}/sleep_days/{day} {
+      allow read: if isOwner(uid) && isCurrentDataset(uid, dataset);
+      allow create, update: if isOwner(uid) && isCurrentDataset(uid, dataset)
+        && proofValid(uid, request.resource.data.writeToken)
+        && request.resource.data.keys().hasOnly(['day','zoneId','durationMs','sessions','writeToken','updatedAt'])
+        && request.resource.data.day == day
+        && day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.zoneId is string && request.resource.data.zoneId.size() <= 80
+        && request.resource.data.durationMs is int && request.resource.data.durationMs >= 0
+        && request.resource.data.sessions is list
+        && ((request.resource.data.durationMs == 0 && request.resource.data.sessions.size() == 0)
+          || (request.resource.data.durationMs > 0 && request.resource.data.sessions.size() > 0))
+        && request.resource.data.updatedAt == request.time;
+    }
+    match /users/{uid}/datasets/{dataset}/agenda_habits/{day} {
+      allow read: if isOwner(uid) && isCurrentDataset(uid, dataset);
+      allow create, update: if isOwner(uid) && isCurrentDataset(uid, dataset)
+        && proofValid(uid, request.resource.data.writeToken)
+        && request.resource.data.keys().hasOnly(['day','items','updatedAt','writeToken'])
+        && request.resource.data.day == day && day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.items is list && request.resource.data.items.size() <= 500
+        && request.resource.data.updatedAt == request.time;
+    }
     match /users/{uid}/datasets/{dataset}/habitPolicies/{habit} {
       allow read: if isOwner(uid) || isAgent(uid);
       allow create, update: if isOwner(uid)
@@ -125,6 +235,15 @@ service cloud.firestore {
     }
     match /users/{uid}/datasets/{dataset}/reports/{report} {
       allow read: if isOwner(uid) || isAgent(uid);
+      allow get: if report == 'student-benefits' && isCatalogAgent(uid) && isCurrentDataset(uid, dataset);
+      allow create, update: if report == 'student-benefits' && isCatalogAgent(uid) && isCurrentDataset(uid, dataset)
+        && request.resource.data.keys().hasOnly(['id','date','payload','proposalIds','rulesVersion','summary','generatedAt'])
+        && request.resource.data.keys().hasAll(['id','date','payload','proposalIds','rulesVersion','summary','generatedAt'])
+        && request.resource.data.id == report && request.resource.data.rulesVersion == 'fixed-step-v1'
+        && request.resource.data.date is string && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.payload is string && request.resource.data.payload.size() <= 300000
+        && request.resource.data.summary is string && request.resource.data.summary.size() <= 2000
+        && request.resource.data.proposalIds == [] && request.resource.data.generatedAt == request.time;
       allow create, update: if isAgent(uid) && request.resource.data.id == report
         && request.resource.data.rulesVersion == 'fixed-step-v1'
         && request.resource.data.summary is string && request.resource.data.summary.size() <= 2000

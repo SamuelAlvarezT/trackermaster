@@ -42,8 +42,9 @@ object HabitProgressRules {
             scheduleType = version.scheduleType, scheduleDaysBitmask = version.scheduleDaysBitmask), date)
 
     fun progress(log: HabitLog?, version: HabitScheduleVersion): Double {
-        if (log == null) return 0.0
+        if (log == null || log.value < 0) return 0.0
         if (log.completed) return 1.0
+        if (log.completionSource == "linked_tasks") return (log.value / 3.0).coerceIn(0.0, 1.0)
         val type = log.progressTypeAtLog ?: version.progressType
         val ratio = when (type) {
             ProgressType.TIMER, ProgressType.STOPWATCH -> {

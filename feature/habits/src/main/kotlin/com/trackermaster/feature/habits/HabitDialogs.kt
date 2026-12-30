@@ -250,7 +250,7 @@ fun CalendarMonthGrid(
                                 .padding(2.dp)
                                 .then(if (highlightPending && pending) Modifier.border(3.dp, MaterialTheme.colorScheme.tertiary, CircleShape) else Modifier)
                                 .background(backgroundColor, CircleShape)
-                                .semantics { contentDescription = "$date${if (exempt && blank) ", exceptuado por evento" else if (dayEvents.isNotEmpty()) ", con evento" else ""}" }
+                                .semantics { contentDescription = "$date${if (log?.value == -1) ", No realizado" else ""}${if (exempt && blank) ", exceptuado por evento" else if (dayEvents.isNotEmpty()) ", con evento" else ""}" }
                                 .combinedClickable(onClick = { if (isDue || !blank) onDayClick(date) else if (dayEvents.isNotEmpty()) onShowEvents(date) },
                                     onLongClick = { onManageEvents(date) }),
                             contentAlignment = Alignment.Center

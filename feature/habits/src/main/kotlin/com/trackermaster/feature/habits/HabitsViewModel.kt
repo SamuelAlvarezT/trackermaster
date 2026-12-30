@@ -77,6 +77,8 @@ class HabitsViewModel @Inject constructor(private val repo: HabitRepository) : V
 
     fun toggle(habit: Habit) = viewModelScope.launch { repo.toggleCheckbox(habit) }
 
+    fun setDay(habit: Habit,date: LocalDate,state:Int) = viewModelScope.launch { repo.setDayState(habit,date,state) }
+
     fun toggleDay(habit: Habit, date: LocalDate) = viewModelScope.launch {
         repo.toggleHabitDayState(habit, date)
     }

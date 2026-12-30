@@ -14,12 +14,16 @@ private const val SUBTASK_FIELD_SEP = "\u001F"
 private fun encodeSubtasks(items: List<SubTask>): String =
     items.joinToString(SUBTASK_SEP) {
         val base = "${it.title.replace(SUBTASK_SEP, " ").replace(SUBTASK_FIELD_SEP, " ")}$SUBTASK_FIELD_SEP${it.completed}"
-        if (it.generated) base + SUBTASK_FIELD_SEP + "ai" else base
+        listOf(base, if (it.generated) "ai" else "", it.stableId,
+            it.completedAtEpoch?.toString().orEmpty(), it.estimatedMinutes?.toString().orEmpty())
+            .joinToString(SUBTASK_FIELD_SEP)
     }
-private fun decodeSubtasks(raw: String): List<SubTask> = if (raw.isBlank()) emptyList() else raw.split(SUBTASK_SEP).mapNotNull {
-    val parts = it.split(SUBTASK_FIELD_SEP)
+private fun decodeSubtasks(raw: String): List<SubTask> = if (raw.isBlank()) emptyList() else raw.split(SUBTASK_SEP).mapIndexedNotNull { index, rawItem ->
+    val parts = rawItem.split(SUBTASK_FIELD_SEP)
     parts.firstOrNull()?.takeIf { title -> title.isNotBlank() }?.let { title ->
-        SubTask(title, parts.getOrNull(1).toBoolean(),parts.getOrNull(2) == "ai")
+        SubTask(title, parts.getOrNull(1).toBoolean(), parts.getOrNull(2) == "ai",
+            parts.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "legacy-$index", parts.getOrNull(4)?.toLongOrNull(),
+            parts.getOrNull(5)?.toIntOrNull()?.takeIf { it in 1..1440 })
     }
 }
 private fun decodeLongList(raw: String): List<Long> = if (raw.isBlank()) emptyList() else raw.split(",").mapNotNull { it.toLongOrNull() }
@@ -172,7 +176,8 @@ fun TaskEntity.toDomain(): Task = Task(
     cancelledAtEpoch = cancelledAtEpoch,
     archived = archived,
     plannedTimeMinutes = plannedTimeMinutes,
-    priority = priority, project = project, area = area, estimatedMinutes = estimatedMinutes,
+    priority = priority, project = project, area = area, estimatedMinutes = estimatedMinutes, impact = impact, importance = importance,
+    prerequisiteIds = TaskDependencies.decode(prerequisiteIds),
 )
 
 fun Task.toEntity(): TaskEntity = TaskEntity(
@@ -186,6 +191,7 @@ fun Task.toEntity(): TaskEntity = TaskEntity(
     cancelledAtEpoch = cancelledAtEpoch,
     archived = archived,
     plannedTimeMinutes = plannedTimeMinutes,
-    priority = priority, project = project, area = area, estimatedMinutes = estimatedMinutes,
+    priority = priority, project = project, area = area, estimatedMinutes = estimatedMinutes, impact = impact, importance = importance,
+    prerequisiteIds = prerequisiteIds.takeIf { it.isNotEmpty() }?.joinToString(","),
 )
 

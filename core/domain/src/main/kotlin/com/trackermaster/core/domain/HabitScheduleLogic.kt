@@ -35,7 +35,7 @@ object HabitScheduleLogic {
     }
 
     fun isLogComplete(log: HabitLog): Boolean {
-        if (!log.completed && log.completionSource == "manual_uncomplete") return false
+        if (log.value < 0 || (!log.completed && log.completionSource == "manual_uncomplete")) return false
         if(log.completed) return true
         val type=log.progressTypeAtLog
         if(type==com.trackermaster.core.domain.model.ProgressType.COUNTER)

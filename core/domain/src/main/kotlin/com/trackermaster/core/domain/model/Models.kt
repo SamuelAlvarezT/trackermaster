@@ -200,12 +200,18 @@ data class Task(
     val project: String = "",
     val area: String = "",
     val estimatedMinutes: Int? = null,
+    val impact: Int? = null,
+    val importance: Int? = null,
+    val prerequisiteIds: List<Long> = emptyList(),
 )
 
 data class SubTask(
     val title: String,
     val completed: Boolean = false,
     val generated: Boolean = false,
+    val stableId: String = "",
+    val completedAtEpoch: Long? = null,
+    val estimatedMinutes: Int? = null,
 )
 
 data class StreakInfo(

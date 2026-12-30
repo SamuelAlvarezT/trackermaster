@@ -12,6 +12,31 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class) @Config(sdk=[28])
 class PlanningMigrationTest {
     @get:Rule val helper=MigrationTestHelper(InstrumentationRegistry.getInstrumentation(),TrackermasterDatabase::class.java,emptyList(),FrameworkSQLiteOpenHelperFactory())
+    @Test fun taskPlanningMigrationPreservesExistingTaskAndStepIdentifiers() {
+        val legacy = "Guion\u001ftrue\u001eEnsayo\u001ffalse\u001fai\u001fexisting-id"
+        helper.createDatabase("task-planning-22", 21).apply {
+            execSQL("""INSERT INTO tasks(id,title,completed,createdAtEpoch,subtasksJson,plannedDate,estimatedMinutes)
+                VALUES (17,'Presentación',0,123,?,'2026-12-31',45)""", arrayOf(legacy))
+            execSQL("INSERT INTO habit_task_links(habitId,taskId,subId) VALUES (5,17,'legacy-0')")
+            close()
+        }
+        helper.runMigrationsAndValidate("task-planning-22", 22, true, TaskPlanningMigration.MIGRATION_21_22).use { db ->
+            db.query("""SELECT title,createdAtEpoch,plannedDate,estimatedMinutes,subtasksJson,impact,importance,prerequisiteIds
+                FROM tasks WHERE id=17""").use { row ->
+                assertTrue(row.moveToFirst())
+                assertEquals("Presentación", row.getString(0))
+                assertEquals(123L, row.getLong(1))
+                assertEquals("2026-12-31", row.getString(2))
+                assertEquals(45, row.getInt(3))
+                assertEquals("Guion\u001ftrue\u001f\u001flegacy-0\u001eEnsayo\u001ffalse\u001fai\u001fexisting-id", row.getString(4))
+                assertTrue(row.isNull(5) && row.isNull(6) && row.isNull(7))
+            }
+            db.query("SELECT subId FROM habit_task_links WHERE habitId=5 AND taskId=17").use { links ->
+                assertTrue(links.moveToFirst())
+                assertEquals("legacy-0", links.getString(0))
+            }
+        }
+    }
     @Test fun populatedSevenKeepsBudgetsReceiptsAndAllFinancialRows() {
         helper.createDatabase("planning-seven",7).apply {
             execSQL("INSERT INTO accounts (id,name,type,currencyCode,initialBalance,initialBalanceMinor,spaceId,archived) VALUES (1,'Nequi','CHECKING','COP',100.25,10025,2,0)")

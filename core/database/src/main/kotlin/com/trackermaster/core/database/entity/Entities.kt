@@ -198,5 +198,8 @@ data class TaskEntity(
     @ColumnInfo(defaultValue = "''") val project: String = "",
     @ColumnInfo(defaultValue = "''") val area: String = "",
     val estimatedMinutes: Int? = null,
+    val impact: Int? = null,
+    val importance: Int? = null,
+    val prerequisiteIds: String? = null,
 )
 

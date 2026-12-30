@@ -25,8 +25,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.flowOf
 
 data class HabitDayUndo(val before: com.trackermaster.core.database.entity.HabitLogEntity?, val after: com.trackermaster.core.database.entity.HabitLogEntity)
+data class AgendaHabit(val id: Long, val name: String, val remainingMinutes: Int?)
 
 @Singleton
 class HabitRepository @Inject constructor(
@@ -87,6 +89,26 @@ class HabitRepository @Inject constructor(
             habits.filter { HabitScheduleLogic.isDueOnDate(it, date) }.map { h ->
                 h to logs.find { it.habitId == h.id }?.toDomain()
             }
+        }
+
+    fun observeAgendaHabits(date: LocalDate): Flow<List<AgendaHabit>> =
+        combine(observeTodayHabits(date), observeEvents(), observeScheduleHistory()) { entries, events, history ->
+            entries.filter { (habit, log) ->
+                (log == null || !HabitScheduleLogic.isLogComplete(log)) &&
+                    !HabitEventRules.excepted(events, habit, date, history)
+            }.distinctBy { it.first.id }
+        }.flatMapLatest { entries ->
+            if (entries.isEmpty()) flowOf(emptyList())
+            else combine(entries.map { (habit, log) ->
+                when (log?.progressTypeAtLog ?: habit.progressType) {
+                    ProgressType.TIMER, ProgressType.STOPWATCH -> observeDynamicGoal(habit.id, date).map { goal ->
+                        val target = log?.targetDurationMsAtLog ?: goal?.targetMinutes?.times(60_000L) ?: habit.targetDurationMs
+                        val remaining = (target - (log?.durationMs ?: 0L)).coerceAtLeast(0L)
+                        AgendaHabit(habit.id, habit.name, ((remaining + 59_999L) / 60_000L).coerceAtMost(1440L).toInt())
+                    }
+                    else -> flowOf(AgendaHabit(habit.id, habit.name, null))
+                }
+            }) { rows -> rows.toList() }
         }
 
     fun observeActiveHabitsWithLogs(since: LocalDate): Flow<List<Pair<Habit, List<HabitLog>>>> =
@@ -172,7 +194,8 @@ class HabitRepository @Inject constructor(
                 targetCountAtLog=existing?.targetCountAtLog ?: log.targetCountAtLog ?: version.targetCount.takeIf { targetKnown },
                 progressTypeAtLog=existing?.progressTypeAtLog?.let { ProgressType.valueOf(it) } ?: log.progressTypeAtLog ?: version.progressType.takeIf { targetKnown },
                 checklistSizeAtLog=existing?.checklistSizeAtLog ?: log.checklistSizeAtLog ?: version.checklistSize.takeIf { targetKnown },
-                completionSource=if (!log.completed && log.completionSource == "manual_uncomplete") "manual_uncomplete"
+                completionSource=if (log.completionSource == "linked_tasks") "linked_tasks"
+                    else if (!log.completed && log.completionSource == "manual_uncomplete") "manual_uncomplete"
                     else if (log.completed && (!timed || log.durationMs<version.targetDurationMs)) "manual" else "measured")
             if (existing==null) habitLogDao.insert(stamped.toEntity()) else habitLogDao.update(stamped.copy(id=existing.id).toEntity())
         }
@@ -189,6 +212,11 @@ class HabitRepository @Inject constructor(
             completed = completed,
             value = if (completed) 1 else 0,
         ))
+    }
+
+    suspend fun setDayState(habit: Habit, date: LocalDate, state: Int) = database.withTransaction {
+        val base = habitLogDao.getForDate(habit.id, date.toEpochMilli())?.toDomain() ?: HabitLog(habitId=habit.id,date=date)
+        logHabit(habit,base.copy(completed=state==2,value=when(state){2 -> base.value.coerceAtLeast(1); 1 -> 1; -1 -> -1; else -> 0},completionSource=if(state==2) null else "manual_uncomplete"))
     }
 
     suspend fun toggleHabitDayState(habit: Habit, date: LocalDate) {
@@ -208,7 +236,7 @@ class HabitRepository @Inject constructor(
     suspend fun completeDayWithUndo(habit: Habit, date: LocalDate): HabitDayUndo? = database.withTransaction {
         val before = habitLogDao.getForDate(habit.id, date.toEpochMilli())
         val previous = before?.toDomain()
-        if (previous != null && (previous.completed || previous.value < 0)) return@withTransaction null
+        if (previous != null && previous.completed) return@withTransaction null
         val base = previous ?: HabitLog(habitId = habit.id, date = date)
         logHabit(habit, base.copy(completed = true, value = base.value.coerceAtLeast(1)))
         val after = habitLogDao.getForDate(habit.id, date.toEpochMilli()) ?: return@withTransaction null
@@ -233,7 +261,7 @@ class HabitRepository @Inject constructor(
 
     suspend fun getHeatmapData(habitId: Long, year: Int): Map<LocalDate, Int> {
         val logs = habitLogDao.getAllForHabit(habitId).map { it.toDomain() }
-        return logs.filter { it.date.year == year }.associate { it.date to if (HabitScheduleLogic.isLogComplete(it)) 1 else 0 }
+        return logs.filter { it.date.year == year }.associate { it.date to if (it.value < 0) -1 else if (HabitScheduleLogic.isLogComplete(it)) 1 else 0 }
     }
 
     private suspend fun checkAchievements(habitId: Long) {
@@ -478,23 +506,60 @@ class TaskRepository @Inject constructor(
         taskDao.observeTasks().map { list -> list.map { it.toDomain() } }
 
     suspend fun insertTask(task: Task): Long =
-        taskDao.insert(task.toEntity())
+        taskDao.insert(task.copy(subtasks = task.subtasks.map { step ->
+            step.copy(stableId = step.stableId.ifBlank { java.util.UUID.randomUUID().toString() })
+        }).toEntity())
 
-    suspend fun toggleTask(task: Task) =
-        taskDao.setCompletion(task.id,!task.completed,if (!task.completed) System.currentTimeMillis() else null)
+    suspend fun toggleTask(task: Task) = database.withTransaction {
+        val old=taskDao.taskById(task.id)?.toDomain() ?: return@withTransaction
+        val now=System.currentTimeMillis()
+        taskDao.setCompletion(task.id,!old.completed,if (!old.completed) now else null)
+        LinkedHabitProgress.reconcile(database,task.id,listOfNotNull(old.completedAtEpoch,now))
+    }
 
-    suspend fun updateTask(task: Task) =
-        taskDao.update(task.toEntity())
+    suspend fun updateTask(task: Task) = database.withTransaction {
+        val old=taskDao.taskById(task.id)?.toDomain() ?: return@withTransaction
+        val parentCompletion=!old.completed && task.completed
+        val normalized=task.copy(subtasks=task.subtasks.map { sub ->
+            val prior=old.subtasks.firstOrNull { it.stableId==sub.stableId }
+            sub.copy(stableId=sub.stableId.ifBlank { java.util.UUID.randomUUID().toString() },
+                completedAtEpoch=when { !sub.completed -> null; parentCompletion && prior?.completed!=true -> null; else -> sub.completedAtEpoch ?: prior?.completedAtEpoch })
+        })
+        taskDao.update(normalized.toEntity())
+        LinkedHabitProgress.reconcile(database,task.id,listOfNotNull(old.completedAtEpoch,normalized.completedAtEpoch)+old.subtasks.mapNotNull { it.completedAtEpoch }+normalized.subtasks.mapNotNull { it.completedAtEpoch })
+    }
 
-    suspend fun updateDetails(task: Task) =
-        taskDao.updateDetails(task.id,task.title,task.priority,task.project,task.area,task.estimatedMinutes)
+    suspend fun updateDetails(task: Task) {
+        require(task.impact?.let { it in 1..5 } != false)
+        require(task.importance?.let { it in 1..5 } != false)
+        taskDao.updateDetails(task.id,task.title,task.priority,task.project,task.area,task.estimatedMinutes,task.impact,task.importance)
+    }
+
+    suspend fun savePrerequisites(id: Long, expected: List<Long>, updated: List<Long>): Boolean =
+        database.withTransaction {
+            val graph = taskDao.allTasks().associate { it.id to TaskDependencies.decode(it.prerequisiteIds) }
+            if (graph[id] != expected || !TaskDependencies.canSet(id, updated, graph)) return@withTransaction false
+            taskDao.updatePrerequisites(id, updated.takeIf { it.isNotEmpty() }?.joinToString(","))
+            true
+        }
 
     suspend fun setArchived(id: Long,archived: Boolean) = taskDao.setArchived(id,archived)
 
     suspend fun editSubtasks(id: Long,edit: (List<SubTask>) -> List<SubTask>) = database.withTransaction {
         val task = taskDao.taskById(id)?.toDomain() ?: return@withTransaction
-        val updated = edit(task.subtasks)
-        if (updated != task.subtasks) taskDao.update(task.copy(subtasks=updated).toEntity())
+        val now=System.currentTimeMillis()
+        val updated = edit(task.subtasks).map { sub ->
+            val prior=task.subtasks.firstOrNull { it.stableId==sub.stableId && sub.stableId.isNotBlank() }
+            sub.copy(stableId=sub.stableId.ifBlank { java.util.UUID.randomUUID().toString() },
+                completedAtEpoch=if (!sub.completed) null else if(prior?.completed==true) prior.completedAtEpoch else now)
+        }
+        if (updated != task.subtasks) {
+            taskDao.update(task.copy(subtasks=updated).toEntity())
+            val changedIds=(task.subtasks+updated).map { it.stableId }.distinct().filter { key ->
+                task.subtasks.firstOrNull { it.stableId==key }?.completedAtEpoch != updated.firstOrNull { it.stableId==key }?.completedAtEpoch
+            }.toSet()
+            LinkedHabitProgress.reconcile(database,id,(task.subtasks+updated).filter { it.stableId in changedIds }.mapNotNull { it.completedAtEpoch })
+        }
     }
 
     suspend fun setPlannedDate(id: Long, day: String?) = taskDao.setPlannedDate(id, day)
@@ -503,7 +568,15 @@ class TaskRepository @Inject constructor(
         taskDao.setPlannedTime(id, minutes)
     }
 
-    suspend fun deleteTask(task: Task) =
+    suspend fun deleteTask(task: Task) = database.withTransaction {
+        for (dependent in taskDao.allTasks()) {
+            val ids = TaskDependencies.decode(dependent.prerequisiteIds)
+            if (task.id in ids) taskDao.updatePrerequisites(
+                dependent.id, ids.filterNot { it == task.id }.takeIf { it.isNotEmpty() }?.joinToString(","),
+            )
+        }
         taskDao.delete(task.toEntity())
+        LinkedHabitProgress.reconcile(database,task.id,listOfNotNull(task.completedAtEpoch)+task.subtasks.mapNotNull { it.completedAtEpoch })
+    }
 }
 

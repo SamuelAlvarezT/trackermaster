@@ -18,16 +18,19 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 import com.trackermaster.core.data.R
+import com.trackermaster.core.data.repository.HabitRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.UUID
+import java.time.LocalDate
 
 data class CloudStatus(val configured: Boolean = false, val signedIn: Boolean = false,
     val pending: Int = 0, val syncing: Boolean = false, val lastCompletedAt: Long = 0,
@@ -35,7 +38,9 @@ data class CloudStatus(val configured: Boolean = false, val signedIn: Boolean = 
 
 @Singleton
 class CloudSyncManager @Inject constructor(@ApplicationContext private val context: Context,
-    private val store: CloudSyncStore) {
+    private val store: CloudSyncStore,
+    private val sleepHistory: com.trackermaster.core.data.insights.SleepHistory,
+    private val habitRepository: HabitRepository) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private var foregroundJob: Job? = null
@@ -45,6 +50,10 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
     private var retryDelay = 5_000L
     private var nextCommandCheck = 0L
     private var nextTaskCheck = 0L
+    private var nextSleepCheck = 0L
+    private val sleepUploads = context.getSharedPreferences("cloud_sleep_uploads", Context.MODE_PRIVATE)
+    private val sleepSyncMessage = MutableStateFlow("")
+    val sleepStatus: StateFlow<String> = sleepSyncMessage
     private val owner = context.getString(R.string.cloud_owner_uid)
     private val writerKey = context.getString(R.string.cloud_writer_key)
     private val clientId = context.getString(R.string.cloud_web_client_id)
@@ -69,6 +78,17 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
     }
     private val mutableStatus = MutableStateFlow(CloudStatus(configured = configured))
     val status: StateFlow<CloudStatus> = mutableStatus
+
+    suspend fun studentBenefits(): String? {
+        if (!configured || auth.currentUser?.uid != owner) return null
+        val identity = store.identity()
+        if (identity.ownerUid != owner || identity.lastCompletedAt <= 0) return null
+        return withTimeoutOrNull(12000) {
+            firestore.collection("users").document(owner).collection("datasets")
+                .document(identity.datasetId).collection("reports").document("student-benefits")
+                .get().await().getString("payload")
+        }
+    }
 
     internal fun plannerEntries(): com.google.firebase.firestore.CollectionReference {
         check(configured && auth.currentUser?.uid == owner)
@@ -100,9 +120,22 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
                     }
                     if (configured && auth.currentUser?.uid == owner && System.currentTimeMillis() >= retryAfter) {
                         sync()
+                        if (sleepHistory.pcSyncEnabled.value && System.currentTimeMillis() >= nextSleepCheck) {
+                            nextSleepCheck = System.currentTimeMillis() + 30_000L
+                            try {
+                                uploadSleep()
+                            } catch (_: TimeoutCancellationException) {
+                                sleepSyncMessage.value = "El envío del sueño está pendiente de conexión."
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                sleepSyncMessage.value = "El sueño sigue pendiente de sincronización con PC."
+                            }
+                        }
                         if (System.currentTimeMillis() >= nextTaskCheck) {
                             nextTaskCheck = System.currentTimeMillis() + 30_000L
                             receiveTasks()
+                            uploadAgendaHabits()
                         }
                         if (System.currentTimeMillis() >= nextCommandCheck) {
                             receiveCommands()
@@ -115,6 +148,78 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
                 delay(1_500)
             }
         }
+    }
+
+    private var lastAgendaHabits: Triple<String, LocalDate, List<Map<String, Any?>>>? = null
+
+    private suspend fun uploadAgendaHabits() = mutex.withLock {
+        val identity = store.identity()
+        if (identity.ownerUid != owner || identity.lastCompletedAt <= 0L) return@withLock
+        val day = LocalDate.now()
+        val items = habitRepository.observeAgendaHabits(day).first().take(500).map { habit ->
+            mapOf("id" to habit.id.toString(), "minutes" to habit.remainingMinutes)
+        }
+        val snapshot = Triple(identity.datasetId, day, items)
+        if (snapshot == lastAgendaHabits) return@withLock
+        val user = firestore.collection("users").document(owner)
+        val token = UUID.randomUUID().toString()
+        val ref = user.collection("datasets").document(identity.datasetId).collection("agenda_habits").document(day.toString())
+        try {
+            withTimeout(12_000) {
+                val batch = firestore.batch()
+                batch.set(user.collection("writerProof").document(token), mapOf("key" to writerKey, "at" to FieldValue.serverTimestamp()))
+                batch.set(ref, mapOf("day" to day.toString(), "items" to items,
+                    "updatedAt" to FieldValue.serverTimestamp(), "writeToken" to token))
+                batch.commit().await()
+            }
+            lastAgendaHabits = snapshot
+        } catch (failure: FirebaseFirestoreException) {
+            if (failure.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw failure
+            // Las versiones anteriores de las reglas no ofrecen este resumen.
+            lastAgendaHabits = snapshot
+        }
+    }
+
+    private suspend fun uploadSleep() {
+        val identity = store.identity()
+        if (identity.lastCompletedAt == 0L || identity.ownerUid != owner) return
+        val user = firestore.collection("users").document(owner)
+        val destination = user.collection("datasets").document(identity.datasetId).collection("sleep_days")
+        val prefix = "${identity.datasetId}/"
+        val zoneId = java.time.ZoneId.systemDefault().id
+        val current = sleepHistory.sessions.value.mapKeys { it.key.toString() }
+        val known = sleepUploads.all.keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        val changed = (current.keys + known).mapNotNull { day ->
+            val sessions = current[day].orEmpty()
+            val snapshot = "$zoneId:$sessions"
+            if (sessions.isEmpty() || sleepUploads.getString(prefix + day, null) != snapshot)
+                Triple(day, sessions, snapshot) else null
+        }
+        changed.chunked(10).forEach { days ->
+            if (!sleepHistory.pcSyncEnabled.value || auth.currentUser?.uid != owner) return
+            val batch = firestore.batch()
+            val token = UUID.randomUUID().toString()
+            batch.set(user.collection("writerProof").document(token),
+                mapOf("key" to writerKey, "at" to FieldValue.serverTimestamp()))
+            days.forEach { (day, sessions) ->
+                batch.set(destination.document(day), mapOf(
+                    "day" to day, "zoneId" to zoneId,
+                    "durationMs" to sessions.sumOf { it.durationMillis },
+                    "sessions" to sessions.map { session -> mapOf(
+                        "startMs" to session.lastScreenOff, "endMs" to session.firstUnlock,
+                        "durationMs" to session.durationMillis, "source" to session.source.name,
+                    ) },
+                    "writeToken" to token, "updatedAt" to FieldValue.serverTimestamp(),
+                ))
+            }
+            withTimeout(30_000L) { batch.commit().await() }
+            val edit = sleepUploads.edit()
+            days.forEach { (day, sessions, snapshot) ->
+                if (sessions.isEmpty()) edit.remove(prefix + day) else edit.putString(prefix + day, snapshot)
+            }
+            edit.apply()
+        }
+        if (sleepHistory.sessions.value.isNotEmpty()) sleepSyncMessage.value = "Sueño sincronizado con TrackMaster PC."
     }
 
     suspend fun signIn(activityContext: Context) {
@@ -205,7 +310,8 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
     private suspend fun receiveTasks() = mutex.withLock {
         if (auth.currentUser?.uid != owner) return@withLock
         val user = firestore.collection("users").document(owner)
-        val requests = user.collection("plans").document(store.identity().datasetId).collection("requests")
+        val plan = user.collection("plans").document(store.identity().datasetId)
+        val requests = plan.collection("requests")
         val page = try {
             withTimeout(15_000) { requests.whereEqualTo("status", "queued").limit(20).get().await() }
         } catch (e: FirebaseFirestoreException) {
@@ -221,6 +327,60 @@ class CloudSyncManager @Inject constructor(@ApplicationContext private val conte
             batch.set(user.collection("writerProof").document(token), mapOf("key" to writerKey, "at" to FieldValue.serverTimestamp()))
             batch.update(request.reference, mapOf("status" to result, "writeToken" to token))
             withTimeout(30_000) { batch.commit().await() }
+        }
+        migratePlannerReferences(plan.collection("entries"), plan.id)
+    }
+
+    private var plannerMigrationDataset: String? = null
+    private var plannerMigrationCursor: String? = null
+    private var plannerMigrationFinished = false
+
+    private suspend fun migratePlannerReferences(
+        entries: com.google.firebase.firestore.CollectionReference,
+        dataset: String,
+    ) {
+        if (plannerMigrationDataset != dataset) {
+            plannerMigrationDataset = dataset
+            plannerMigrationCursor = null
+            plannerMigrationFinished = false
+        }
+        if (plannerMigrationFinished || store.identity().lastCompletedAt <= 0L) return
+        try {
+            val query = entries.orderBy(com.google.firebase.firestore.FieldPath.documentId()).limit(20)
+            val page = withTimeout(15_000) {
+                (plannerMigrationCursor?.let { query.startAfter(it) } ?: query)
+                    .get(com.google.firebase.firestore.Source.SERVER).await()
+            }
+            val legacy = page.documents.filter { doc ->
+                doc.getString("stepId") == null && doc.getString("activity").orEmpty().contains('_')
+            }
+            if (legacy.isNotEmpty()) {
+                val ids = store.plannerStepIds()
+                val bindings = legacy.mapNotNull { doc ->
+                    val alias = doc.getString("activity") ?: return@mapNotNull null
+                    val step = ids[alias] ?: return@mapNotNull null
+                    Triple(doc.reference, alias, step)
+                }
+                if (bindings.isNotEmpty()) withTimeout(20_000) {
+                    firestore.runTransaction { tx ->
+                        val current = bindings.map { (ref, alias, step) -> Triple(tx.get(ref), alias, step) }
+                        for ((record, alias, step) in current) {
+                            val revision = record.getLong("revision") ?: continue
+                            if (record.getString("activity") == alias && record.getString("stepId") == null) {
+                                tx.update(record.reference, mapOf("stepId" to step, "revision" to revision + 1))
+                            }
+                        }
+                        Unit
+                    }.await()
+                }
+            }
+            plannerMigrationCursor = page.documents.lastOrNull()?.id
+            plannerMigrationFinished = page.size() < 20
+        } catch (failure: FirebaseFirestoreException) {
+            if (failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                // The deployed rules still accept positional references. Retry after restarting the upgraded client.
+                plannerMigrationFinished = true
+            } else throw failure
         }
     }
 

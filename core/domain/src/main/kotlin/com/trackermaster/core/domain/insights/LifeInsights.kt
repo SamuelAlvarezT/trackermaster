@@ -78,14 +78,14 @@ object GoalRules {
     fun childrenProgress(children: List<Pair<Double,Double>>) = if(children.isEmpty()) 0.0 else children.map { ratio(it.first,it.second) }.average()*100
 }
 
-data class HabitStatistics(val due: Int, val equivalent: Double, val daily: Map<LocalDate,Double>, val difficulty: List<Pair<Long,Double>>) {
+data class HabitStatistics(val due: Int, val equivalent: Double, val daily: Map<LocalDate,Double>, val difficulty: List<Pair<Long,Double>>, val notDone:Int=0, val unrecorded:Int=0) {
     val percent get() = if(due==0) null else equivalent*100/due
 }
 data class TaskStatistics(val completed: Int, val pending: Int, val overdue: Int, val due: Int, val onTime: Int, val unknownCompletion: Int)
 object LifeCalculations {
     fun habits(span: DateSpan,habits: List<Habit>,logs: List<HabitLog>,history: List<HabitScheduleVersion>,events: List<HabitEvent> = emptyList()): HabitStatistics {
         val indexed=logs.groupBy { it.habitId to it.date }.mapValues { it.value.maxBy { log -> log.id } }
-        var due=0; var done=0.0
+        var due=0; var done=0.0; var notDone=0; var unrecorded=0
         val daily=linkedMapOf<LocalDate,Double>(); val difficulty=mutableListOf<Pair<Long,Double>>()
         for(habit in habits) {
             val first=if(habit.createdEpochDay==0L && !habit.creationDateKnown) logs.filter { it.habitId==habit.id }.minOfOrNull { it.date } ?: span.end.plusDays(1) else LocalDate.ofEpochDay(habit.createdEpochDay)
@@ -95,6 +95,9 @@ object LifeCalculations {
                 if(HabitProgressRules.isDue(habit,date,v)) {
                     val p=HabitProgressRules.progress(indexed[habit.id to date],v)
                     if (p >= 1.0 || !HabitEventRules.excepted(events, habit, date, history)) {
+                        val log=indexed[habit.id to date]
+                        if(log!=null && log.value<0) notDone++
+                        else if(log==null || (!log.completed && log.value==0 && log.durationMs==0L && log.checklistState.values.none { it })) unrecorded++
                         count++;sum+=p;daily[date]=(daily[date] ?: 0.0)+p
                     }
                 }
@@ -103,7 +106,7 @@ object LifeCalculations {
             due+=count;done+=sum
             if(count>0) difficulty+=habit.id to (sum/count)
         }
-        return HabitStatistics(due,done,daily,difficulty.sortedBy { it.second }.take(5))
+        return HabitStatistics(due,done,daily,difficulty.sortedBy { it.second }.take(5),notDone,unrecorded)
     }
     fun tasks(span: DateSpan,tasks: List<Task>,today: LocalDate,zone: ZoneId): TaskStatistics {
         val active=tasks.filter { it.cancelledAtEpoch==null }

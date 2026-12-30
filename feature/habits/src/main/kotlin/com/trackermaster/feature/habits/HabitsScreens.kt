@@ -365,12 +365,7 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                                 eventHistory = habitHistory,
                                 onEventInfo = { eventInfo = habit to it },
                                 onDayClick = { date ->
-                                    if (java.time.YearMonth.from(date) < java.time.YearMonth.from(uiState.actualToday)) pendingDay = habit to date
-                                    else if (date == uiState.actualToday) {
-                                        val old = logs.filter { it.date == date }.maxByOrNull { it.id }
-                                        val alreadyComplete = old?.let { it.completed || (habit.id != activeFocusHabitId && HabitScheduleLogic.isLogComplete(it)) } == true
-                                        viewModel.toggleToday(habit, date, old == null || (!alreadyComplete && old.value >= 0))
-                                    } else viewModel.toggleDay(habit, date)
+                                    pendingDay = habit to date
                                 },
                                 onMenuClick = { selectedHabitForMenu = habit }
                             )
@@ -391,13 +386,21 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
     }
 
     pendingDay?.let { (habit, date) ->
-        val log = uiState.activeHabits.firstOrNull { it.first.id == habit.id }?.second?.firstOrNull { it.date == date }
-        val current = when { log == null || (!log.completed && log.value == 0) -> "Sin estado"; log.completed -> "Completado"; log.value > 0 -> "En progreso"; else -> "No completado" }
-        val next = when (current) { "Sin estado" -> "Completado"; "Completado" -> "En progreso"; "En progreso" -> "No completado"; else -> "Sin estado" }
+        val linked = habit.name.trim().equals("Avanzar en tasks",true)
         AlertDialog(onDismissRequest = { pendingDay = null }, title = { Text(habit.name) },
-            text = { Text("${date.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.LONG))}\n$current → $next") },
-            confirmButton = { TextButton(onClick = { pendingDay = null; viewModel.toggleDay(habit, date) }) { Text("Confirmar") } },
-            dismissButton = { TextButton(onClick = { pendingDay = null }) { Text(stringResource(R.string.habit_cancel)) } })
+            text = { Column {
+                Text(date.toString())
+                if (linked) Text("El progreso se calcula con las tareas vinculadas.")
+                else listOf(2 to "Completado", 1 to "Parcial", -1 to (if(date==uiState.actualToday) "No realizado hoy" else "No realizado"), 0 to "Sin estado").forEach { (state,label) ->
+                    TextButton(onClick = {
+                        pendingDay=null
+                        if(state==2 && date==uiState.actualToday) {
+                            val old=uiState.activeHabits.firstOrNull { it.first.id==habit.id }?.second?.firstOrNull { it.date==date }
+                            if(old?.completed!=true) viewModel.toggleToday(habit,date,true)
+                        } else viewModel.setDay(habit,date,state)
+                    }) { Text(label,color=when(state){2->Color(0xFF228844);1->Color(0xFFB66A00);-1->MaterialTheme.colorScheme.error;else->MaterialTheme.colorScheme.onSurface}) }
+                }
+            } }, confirmButton = { TextButton(onClick = { pendingDay=null }) { Text("Cerrar") } })
     }
 
     if (datePickerOpen) {
@@ -511,11 +514,7 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
             onDayClick = { date -> calendarHabitData?.let {
                 val recorded = calendarLogs.any { row -> row.date == date && (row.completed || row.value != 0 || row.durationMs != 0L || row.checklistState.values.any { checked -> checked }) }
                 if (calendarDue(date) || recorded) {
-                    if (date == uiState.actualToday) {
-                        val old = calendarLogs.filter { row -> row.date == date }.maxByOrNull { row -> row.id }
-                        val complete = old?.let { row -> row.completed || (it.id != activeFocusHabitId && HabitScheduleLogic.isLogComplete(row)) } == true
-                        viewModel.toggleToday(it, date, old == null || (!complete && old.value >= 0))
-                    } else viewModel.toggleDay(it, date)
+                    calendarHabitData = null; pendingDay = it to date
                 }
             } }
         )
@@ -547,6 +546,7 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
                 { selectedHabitForMenu = null; open(habit.id) }
             },
             dynamicGoal = dynamicGoal,
+            detailContent = { HabitDetailContent(habit, uiState.today, habitDue(habit,uiState.today,uiState.actualToday,uiState.history)) },
             onDismissRequest = { selectedHabitForMenu = null },
             onReminderClick = {
                 reminderHabitData = habit
@@ -630,6 +630,8 @@ fun HabitRow(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
+                    if (logs.any { it.date==today && it.value<0 }) Text("No realizado",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.labelMedium)
+                    if (habit.name.trim().equals("Avanzar en tasks",true)) Text("${(logs.firstOrNull { it.date==today && it.completionSource=="linked_tasks" }?.value ?: 0).coerceIn(0,3)} de 3",style=MaterialTheme.typography.labelMedium)
                     if (exceptionToday) Text(stringResource(R.string.habit_event_exempted),
                         style = MaterialTheme.typography.labelMedium, color = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF91B7FF) else Color(0xFF225AB0))
                     if (todayTargetMs != null && todayTargetMs > 0) {
@@ -706,7 +708,7 @@ fun HabitRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .semantics { contentDescription = "$date${if (exempt && blank) ", exceptuado por evento" else if (dayEvents.isNotEmpty()) ", con evento" else ""}" }
+                                .semantics { contentDescription = "$date${if (log?.value == -1) ", No realizado" else ""}${if (exempt && blank) ", exceptuado por evento" else if (dayEvents.isNotEmpty()) ", con evento" else ""}" }
                                 .then(if ((isDue && !readOnly) || dayEvents.isNotEmpty()) Modifier.combinedClickable(
                                     onClick = { if (isDue && !readOnly) onDayClick(date) else if (dayEvents.isNotEmpty()) onEventInfo(date) },
                                     onLongClick = { if (dayEvents.isNotEmpty()) onEventInfo(date) }) else Modifier)
@@ -742,6 +744,7 @@ fun HabitBottomSheet(
     streakInfo: StreakInfo?,
     completionsCount: Int,
     dynamicGoal: DynamicGoal? = null,
+    detailContent: @Composable () -> Unit = {},
     onDismissRequest: () -> Unit,
     onReminderClick: () -> Unit,
     onDescriptionClick: () -> Unit,
@@ -852,6 +855,7 @@ fun HabitBottomSheet(
             HorizontalDivider()
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                item { detailContent() }
                 item {
                     val reminderText = if (habit.reminderHour != null && habit.reminderMinute != null) {
                         stringResource(R.string.habit_reminder_set, String.format(java.util.Locale.getDefault(), "%02d:%02d", habit.reminderHour, habit.reminderMinute))

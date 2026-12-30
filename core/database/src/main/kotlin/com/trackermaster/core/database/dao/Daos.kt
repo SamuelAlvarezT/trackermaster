@@ -172,11 +172,17 @@ interface TaskDao {
     @Query("SELECT * FROM tasks ORDER BY id DESC")
     fun observeTasks(): Flow<List<TaskEntity>>
 
+    @Query("SELECT * FROM tasks")
+    suspend fun allTasks(): List<TaskEntity>
+
+    @Query("UPDATE tasks SET prerequisiteIds=:prerequisites WHERE id=:id")
+    suspend fun updatePrerequisites(id: Long, prerequisites: String?)
+
     @Query("SELECT * FROM tasks WHERE id=:id")
     suspend fun taskById(id: Long): TaskEntity?
 
-    @Query("UPDATE tasks SET title=:title,priority=:priority,project=:project,area=:area,estimatedMinutes=:minutes WHERE id=:id")
-    suspend fun updateDetails(id: Long,title: String,priority: String,project: String,area: String,minutes: Int?)
+    @Query("UPDATE tasks SET title=:title,priority=:priority,project=:project,area=:area,estimatedMinutes=:minutes,impact=:impact,importance=:importance WHERE id=:id")
+    suspend fun updateDetails(id: Long,title: String,priority: String,project: String,area: String,minutes: Int?,impact: Int?,importance: Int?)
 
     @Query("UPDATE tasks SET completed=:done,completedAtEpoch=:at WHERE id=:id")
     suspend fun setCompletion(id: Long,done: Boolean,at: Long?)
