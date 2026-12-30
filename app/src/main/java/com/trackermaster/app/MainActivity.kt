@@ -43,6 +43,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import com.trackermaster.core.data.unlock.*
 import com.trackermaster.core.data.progress.*
 import kotlinx.coroutines.launch
@@ -69,13 +72,58 @@ class MainActivity : FragmentActivity() {
     @Inject lateinit var backupManager: BackupManager
     @Inject lateinit var lifeReviews: com.trackermaster.core.data.insights.LifeReviews
     @Inject lateinit var sleepHistory: com.trackermaster.core.data.insights.SleepHistory
+    @Inject lateinit var healthSleep: com.trackermaster.core.data.insights.HealthSleepImporter
     @Inject lateinit var taskAssistant: com.trackermaster.core.data.insights.TaskAssistant
     @Inject lateinit var cloudSync: com.trackermaster.core.data.sync.CloudSyncManager
+    @Inject lateinit var plannerRepository: com.trackermaster.core.data.sync.PlannerRepository
+    @Inject lateinit var habitRepo: com.trackermaster.core.data.repository.HabitRepository
+    private var alarmUiJob: kotlinx.coroutines.Job? = null
     private var reviewJob: kotlinx.coroutines.Job? = null
+    private var plannerSyncJob: kotlinx.coroutines.Job? = null
 
     override fun onStart() {
         super.onStart()
+        alarmUiJob?.cancel()
+        alarmUiJob = lifecycleScope.launch {
+            this@MainActivity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                focusAlarmStore.state.map { it.activeSessionId }.distinctUntilChanged().collect { id ->
+                    if(id>0) {
+                        val focus=focusProgress.checkpoint()
+                        val title=focus.habitId?.let { habitRepo.getHabit(it)?.name } ?: focus.category.name
+                        startActivity(Intent(this@MainActivity,com.trackermaster.app.focus.FocusAlarmActivity::class.java)
+                            .putExtra("session",id).putExtra("title",title))
+                    }
+                }
+            }
+        }
         cloudSync.foreground(true)
+        plannerSyncJob?.cancel()
+        plannerSyncJob = lifecycleScope.launch {
+            while (true) {
+                val status = cloudSync.status.value
+                if (status.signedIn && status.lastCompletedAt > 0L) {
+                    try {
+                        plannerRepository.syncChoices()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        android.util.Log.w("Agenda", "Reintento de sincronización de elecciones pendiente")
+                    }
+                }
+                kotlinx.coroutines.delay(4_000)
+            }
+        }
+        lifecycleScope.launch {
+            try {
+                healthSleep.refresh()
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                android.util.Log.w("HealthSleep", "Health Connect no respondió")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                android.util.Log.w("HealthSleep", "No se pudo importar el sueño de Health Connect")
+            }
+        }
         reviewJob = lifecycleScope.launch {
             try {
                 sleepHistory.refresh()
@@ -110,7 +158,9 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onStop() {
+        alarmUiJob?.cancel()
         reviewJob?.cancel()
+        plannerSyncJob?.cancel()
         cloudSync.foreground(false)
         super.onStop()
     }
@@ -346,11 +396,30 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             composable(Routes.Focus.route + "?habitId={habitId}", arguments = listOf(androidx.navigation.navArgument("habitId") {
                 type = androidx.navigation.NavType.StringType; nullable = true; defaultValue = null
             })) { entry -> FocusScreen(onStatistics={navController.navigate("focus_insights")}, initialHabitId=entry.arguments?.getString("habitId")?.toLongOrNull(), confirmStopRequest=focusConfirmStop, onStopRequestConsumed=onFocusStopConsumed) }
-            composable(Routes.Journal.route) { JournalScreen() }
+            composable(Routes.Journal.route + "?entryId={entryId}", arguments = listOf(androidx.navigation.navArgument("entryId") {
+                type = androidx.navigation.NavType.LongType
+                defaultValue = -1L
+            })) { entry ->
+                JournalScreen(initialEntryId = entry.arguments?.getLong("entryId")?.takeIf { it > 0 })
+            }
             composable(Routes.Insights.route) { InsightsScreen(onBack={navController.popBackStack()}) }
             composable("goals") { InsightsScreen(initialTab=1,onBack={navController.popBackStack()}) }
             composable("focus_insights") { InsightsScreen(initialFilter="Focus",onBack={navController.popBackStack()}) }
             composable("sleep_insights") { InsightsScreen(initialFilter="Sueño",onBack={navController.popBackStack()}) }
+            composable("digital_context") {
+                com.trackermaster.app.digitalcontext.DigitalContextScreen(
+                    onBack = { navController.popBackStack() },
+                    onSleep = { navController.navigate("sleep_insights") },
+                    onOpenResult = { kind, id ->
+                        val route = when (kind) {
+                            "task" -> "${Routes.Tasks.route}?taskId=$id"
+                            "habit" -> "${Routes.Habits.route}?habitId=$id"
+                            else -> "${Routes.Journal.route}?entryId=$id"
+                        }
+                        navController.navigate(route)
+                    },
+                )
+            }
             composable("reading?habit={habit}", arguments=listOf(androidx.navigation.navArgument("habit") {
                 type=androidx.navigation.NavType.StringType; nullable=true; defaultValue=null
             })) { entry ->

@@ -17,6 +17,10 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -55,6 +59,7 @@ import javax.inject.Inject
 
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
+    val benefitsCloud: com.trackermaster.core.data.sync.CloudSyncManager,
     repo: DashboardRepository,
     taskRepo: TaskRepository,
     settingsRepo: SettingsRepository,
@@ -91,7 +96,7 @@ fun DashboardScreen(
     val moneyLocale = remember(settings.localeTag) { java.util.Locale.forLanguageTag(settings.localeTag) }
     val context = LocalContext.current
     val sleepCard: @Composable () -> Unit = {
-        SleepCard(nights[LocalDate.now()], vm.sleep, onNavigate)
+        SleepCard(nights[LocalDate.now()], vm.sleep, vm.benefitsCloud, onNavigate)
     }
     val configuration = LocalConfiguration.current
     val moneyContext = remember(context, configuration, moneyLocale) {
@@ -130,6 +135,7 @@ fun DashboardScreen(
                 yesterdayUnrecorded = unrecordedDays.count { it.date == LocalDate.now().minusDays(1) },
                 moneyBalance = moneyBalance,
                 sleepCard = sleepCard,
+                benefitsCard = { StudentBenefits(vm.benefitsCloud) },
                 onNavigate = onNavigate,
                 modifier = Modifier.padding(pad),
             )
@@ -137,6 +143,8 @@ fun DashboardScreen(
         }
         LazyColumn(Modifier.padding(pad).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { TrackerCard("Biblioteca", "Leer EPUB y PDF", onClick = { onNavigate("reading") }) }
+            item { TrackerCard("Contexto digital", "Uso de apps, agenda y voz", onClick = { onNavigate("digital_context") }) }
+            item { StudentBenefits(vm.benefitsCloud) }
             item { sleepCard() }
             item { Text(stringResource(R.string.tagline), style = MaterialTheme.typography.bodyLarge) }
             item { Text(stringResource(com.trackermaster.core.ui.R.string.p8_today),style=MaterialTheme.typography.titleMedium) }
@@ -186,28 +194,93 @@ fun DashboardScreen(
 
 @Composable
 private fun SleepCard(estimate: com.trackermaster.core.data.insights.SleepEstimate?,
-                      history: com.trackermaster.core.data.insights.SleepHistory, onNavigate: (String) -> Unit) {
+                      history: com.trackermaster.core.data.insights.SleepHistory,
+                      cloud: com.trackermaster.core.data.sync.CloudSyncManager, onNavigate: (String) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val googleEnabled by history.googleEnabled.collectAsStateWithLifecycle()
+    val subscriptionStatus by history.subscriptionStatus.collectAsStateWithLifecycle()
+    val syncEnabled by history.pcSyncEnabled.collectAsStateWithLifecycle()
+    val cloudStatus by cloud.status.collectAsStateWithLifecycle()
+    val sleepStatus by cloud.sleepStatus.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf(false) }
+    val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(java.time.ZoneId.systemDefault())
+    val permission = android.Manifest.permission.ACTIVITY_RECOGNITION
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) scope.launch { history.setGoogleEnabled(true) }
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Horas dormidas anoche", style = MaterialTheme.typography.titleMedium)
             if (estimate != null) {
-                val minutes = ((estimate.firstUnlock - estimate.lastScreenOff) / 60_000).toInt()
+                val minutes = (estimate.durationMillis / 60_000).toInt()
                 Text("${minutes / 60} h ${minutes % 60} min", style = MaterialTheme.typography.headlineSmall)
-                LinearProgressIndicator(progress = { (estimate.hours / 11.0).toFloat().coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth())
-                val formatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(java.time.ZoneId.systemDefault())
+                LinearProgressIndicator(progress = { (estimate.hours / 11.0).toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 val off = formatter.format(java.time.Instant.ofEpochMilli(estimate.lastScreenOff))
                 val unlock = formatter.format(java.time.Instant.ofEpochMilli(estimate.firstUnlock))
-                Text("Estimación por uso del teléfono · $off a $unlock", style = MaterialTheme.typography.bodySmall)
-            } else Text(if (history.available) "Sin datos suficientes de 22:00 a 09:00" else "Disponible desde Android 9")
+                val origin = estimate.source.label
+                Text("$origin: $off a $unlock", style = MaterialTheme.typography.bodySmall)
+                if (estimate.interruptionsMillis > 0) Text("Actividad nocturna: ${estimate.interruptionsMillis / 60_000} min", style = MaterialTheme.typography.bodySmall)
+            } else Text("Sin datos suficientes de sueño")
+            if (history.available && !history.hasAccess()) TextButton({
+                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }) { Text("Activar acceso de uso") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sensores de Google", Modifier.weight(1f))
+                Switch(checked = googleEnabled, onCheckedChange = { enabled ->
+                    if (enabled && android.os.Build.VERSION.SDK_INT >= 29 &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(context, permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) launcher.launch(permission)
+                    else scope.launch { history.setGoogleEnabled(enabled) }
+                })
+            }
+            Text("Opcional. Usa movimiento y luz para estimar el sueño; no mide fases clínicas.", style = MaterialTheme.typography.bodySmall)
+            if (subscriptionStatus.isNotBlank()) Text(subscriptionStatus, style = MaterialTheme.typography.bodySmall)
+            if (googleEnabled) TextButton({ scope.launch { history.restoreGoogleSubscription() } }) { Text("Reconectar sensores") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sincronizar sueño con TrackMaster PC", Modifier.weight(1f))
+                Switch(checked = syncEnabled, onCheckedChange = { enabled ->
+                    scope.launch { history.setPcSyncEnabled(enabled) }
+                })
+            }
+            Text(
+                when {
+                    syncEnabled && !cloudStatus.signedIn -> "Conecta tu cuenta de TrackMaster en Ajustes para enviar el historial."
+                    syncEnabled && sleepStatus.isNotBlank() -> sleepStatus
+                    else -> "Comparte horarios, duración y origen del sueño con tu cuenta de TrackMaster."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
             Row {
-                if (history.available && !history.hasAccess()) TextButton({
-                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
-                }) { Text("Activar acceso de uso") }
+                TextButton({ editing = true }) { Text("Corregir") }
                 TextButton({ onNavigate("sleep_insights") }) { Text("Ver historial") }
+                TextButton({ scope.launch { history.refresh() } }) { Text("Actualizar") }
             }
         }
+    }
+    if (editing) {
+        val day = LocalDate.now()
+        var start by remember { mutableStateOf(estimate?.let { formatter.format(java.time.Instant.ofEpochMilli(it.lastScreenOff)) } ?: "") }
+        var end by remember { mutableStateOf(estimate?.let { formatter.format(java.time.Instant.ofEpochMilli(it.firstUnlock)) } ?: "") }
+        var error by remember { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { editing = false }, title = { Text("Corregir sueño de hoy") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Ingresa las horas en formato 24 h. Si el inicio es posterior al final, se considera del día anterior.")
+                OutlinedTextField(start, { start = it; error = false }, label = { Text("Inicio HH:mm") }, singleLine = true)
+                OutlinedTextField(end, { end = it; error = false }, label = { Text("Despertar HH:mm") }, singleLine = true)
+                if (error) Text("Horario inválido, futuro o mayor de 16 horas.", color = MaterialTheme.colorScheme.error)
+            }
+        }, confirmButton = { TextButton({
+            val times = runCatching {
+                val a = java.time.LocalTime.parse(start)
+                val b = java.time.LocalTime.parse(end)
+                val zone = java.time.ZoneId.systemDefault()
+                val startDay = if (a > b) day.minusDays(1) else day
+                startDay.atTime(a).atZone(zone).toInstant().toEpochMilli() to day.atTime(b).atZone(zone).toInstant().toEpochMilli()
+            }.getOrNull()
+            if (times == null) error = true else scope.launch {
+                if (history.recordManual(day, times.first, times.second)) editing = false else error = true
+            }
+        }) { Text("Guardar") } }, dismissButton = { TextButton({ editing = false }) { Text("Cancelar") } })
     }
 }
 
@@ -219,6 +292,7 @@ private fun ModernDashboardContent(
     yesterdayUnrecorded: Int,
     moneyBalance: String,
     sleepCard: @Composable () -> Unit,
+    benefitsCard: @Composable () -> Unit,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -266,8 +340,10 @@ private fun ModernDashboardContent(
             }
         }
         item { Text(stringResource(com.trackermaster.core.ui.R.string.p8_today), style = MaterialTheme.typography.titleMedium) }
+        item { benefitsCard() }
         item { sleepCard() }
         item { TrackerCard("Biblioteca", "Leer EPUB y PDF", onClick = { onNavigate("reading") }) }
+        item { TrackerCard("Contexto digital", "Uso de apps, agenda y voz", onClick = { onNavigate("digital_context") }) }
         item { TrackerCard(title = stringResource(R.string.yesterday_review_title), subtitle = androidx.compose.ui.res.pluralStringResource(R.plurals.yesterday_review_count, yesterdayUnrecorded, yesterdayUnrecorded), onClick = { onNavigate("unrecorded") }) }
         item { PendingHabitsCard(pendingHabits,{ id -> onNavigate("${Routes.Habits.route}?habitId=$id") }) }
         item {

@@ -5,6 +5,10 @@ import { collection, doc, documentId, limit, onSnapshot, orderBy, query, startAf
 import { auth, baseConfigured, configured, database, discoverOwner, login, logout, ownerUid } from './firebase';
 import { Review } from './assistant/Review';
 import { Planner } from './Planner';
+import type { LocalCalendar } from './digital-context/LocalCalendar';
+import { Benefits } from './Benefits';
+import { DigitalContext } from './digital-context/DigitalContext';
+import { useBraveAdvice } from './digital-context/BraveAdvice';
 import { datedKinds, dateDay, displayDay, fieldLabels, formatMinor, labels, modules,
   recordTitle, safeJournal, today, type CloudRecord } from './model';
 
@@ -34,6 +38,7 @@ function readableError(error: unknown): string {
 }
 
 export function App() {
+  const [externalCalendar,setExternalCalendar] = useState<{owner:string;calendar:LocalCalendar}>();
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(configured);
   const [meta, setMeta] = useState<SyncMeta | null>(null);
@@ -58,6 +63,7 @@ export function App() {
   const [reload, setReload] = useState(0);
   const [discoveredUid, setDiscoveredUid] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
   const [planning, setPlanning] = useState(() => new URLSearchParams(window.location.search).has('agenda'));
   const dateError = datedKinds.has(kind) && !allDates && (!from || !to || from > to);
 
@@ -88,10 +94,11 @@ export function App() {
   }, [user, reload]);
 
   const datasetId = meta?.datasetId;
+  const braveAdvice = useBraveAdvice(user ? `${user.uid}/${datasetId ?? ''}` : '');
   useEffect(() => { setCursors([]); setSelected(null); }, [kind, from, to, allDates, datasetId]);
   const cursor = cursors.at(-1);
   useEffect(() => {
-    if (planning || !user || !database || !datasetId || dateError) { setRecords([]); return; }
+    if (planning || contextOpen || !user || !database || !datasetId || dateError) { setRecords([]); return; }
     setLoading(true); setRecords([]); setHasMore(false); setError('');
     const constraints: QueryConstraint[] = [where('deleted', '==', false)];
     if (datedKinds.has(kind) && !allDates) {
@@ -112,7 +119,7 @@ export function App() {
       setRecords(valid); setLastCursor(page.at(-1) ?? null);
       setHasMore(snapshot.docs.length > PAGE_SIZE); setLoading(false); setFromCache(snapshot.metadata.fromCache);
     }, e => { setLoading(false); setError(readableError(e)); });
-  }, [planning, user, datasetId, kind, from, to, allDates, cursor, dateError, reload]);
+  }, [planning, contextOpen, user, datasetId, kind, from, to, allDates, cursor, dateError, reload]);
 
   useEffect(() => {
     if (!user || !database || !datasetId) return;
@@ -161,19 +168,23 @@ export function App() {
       <a className="brand" href="#"><span className="logo">t.</span><span>TrackMaster<small>Tu espacio personal</small></span></a>
       <div className="nav-label">MI DÍA A DÍA</div>
       <nav aria-label="Módulos">
-        <button className={planning ? 'nav-item active' : 'nav-item'} onClick={() => { setPlanning(true); setReviewOpen(false); setSelected(null); }}>
+        <button className={planning ? 'nav-item active' : 'nav-item'} onClick={() => { setPlanning(true); setContextOpen(false); setReviewOpen(false); setSelected(null); }}>
           <span>▦</span>Agenda<span className="nav-arrow">↗</span>
         </button>
-        {modules.map(m => <button key={m.id} className={!planning && !reviewOpen && moduleId === m.id ? 'nav-item active' : 'nav-item'}
-        onClick={() => { setPlanning(false); setReviewOpen(false); setModuleId(m.id); setKind(m.kinds[0]); setCursors([]); setSelected(null); }}>
+        {modules.map(m => <button key={m.id} className={!planning && !contextOpen && !reviewOpen && moduleId === m.id ? 'nav-item active' : 'nav-item'}
+        onClick={() => { setPlanning(false); setContextOpen(false); setReviewOpen(false); setModuleId(m.id); setKind(m.kinds[0]); setCursors([]); setSelected(null); }}>
         <span>{m.symbol}</span>{m.label}<span className="nav-arrow">↗</span>
       </button>)}</nav>
-      <button className={reviewOpen ? 'nav-item active' : 'nav-item'} onClick={() => { setPlanning(false); setReviewOpen(v => !v); }}>✦ Asistente personal</button>
+      <button className={reviewOpen ? 'nav-item active' : 'nav-item'} onClick={() => { setPlanning(false); setContextOpen(false); setReviewOpen(v => !v); }}>✦ Asistente personal</button>
+      <button className={contextOpen ? 'nav-item active' : 'nav-item'} onClick={() => { setPlanning(false); setContextOpen(true); setReviewOpen(false); setSelected(null); }}>Contexto digital</button>
       <div className="sidebar-note"><span>☁</span><strong>TrackMaster en tus dispositivos</strong><p>Organiza tu agenda y consulta los registros enviados desde Android.</p></div>
       <div className="account"><span className="avatar">{(user.displayName || user.email || 'T')[0].toUpperCase()}</span><div><strong>{user.displayName || 'Mi cuenta'}</strong><small>{planning ? 'Agenda compartida' : reviewOpen ? 'Asistente' : 'Vista de consulta'}</small></div><button aria-label="Cerrar sesión" title="Cerrar sesión" onClick={() => void logout()}>↪</button></div>
     </aside>
     <main className="workspace">
-      {planning ? <>
+      <Benefits key={user.uid + datasetId} uid={user.uid} dataset={datasetId} />
+      {contextOpen ? <DigitalContext uid={user.uid} dataset={datasetId} advice={braveAdvice}
+        externalCalendar={externalCalendar?.owner === user.uid ? externalCalendar.calendar : undefined}
+        setExternalCalendar={calendar=>setExternalCalendar(calendar ? {owner:user.uid,calendar} : undefined)}/> : planning ? <>
         <section className="sync-banner" aria-label="Estado de sincronización">
           <div><strong>Último reporte de Android</strong>
             <span>{progress?.updatedAt
@@ -182,7 +193,8 @@ export function App() {
           </div>
           <button className="secondary" onClick={() => setReload(v => v+1)}>Actualizar</button>
         </section>
-        <Planner key={user.uid + datasetId} uid={user.uid} dataset={datasetId} />
+        <Planner key={user.uid + datasetId} uid={user.uid} dataset={datasetId} habitNames={lookups.habits}
+          externalCalendar={externalCalendar?.owner === user.uid ? externalCalendar.calendar : undefined}/>
       </> : <>
       <header className="topbar"><span>MI ESPACIO <span className="divider">/</span> {reviewOpen ? 'ASISTENTE' : currentModule.label.toUpperCase()}</span><span className="readonly">{reviewOpen ? '✦ Tú apruebas los cambios' : '◌ Solo lectura'}</span></header>
       <div className="page-heading"><div><span className="eyebrow">UN POCO DE PERSPECTIVA</span><h1>{reviewOpen ? 'Tu asistente personal' : currentModule.label}</h1><p>{reviewOpen ? 'Revisa tu progreso y decide tus próximos ajustes.' : 'Lo que has registrado, a tu ritmo.'}</p></div><button className="secondary" onClick={() => setReload(v => v + 1)}>↻ Actualizar</button></div>
@@ -195,7 +207,7 @@ export function App() {
         </span> : <span>{progressUnavailable ? 'Firebase no permite consultar el progreso en esta sesión.' :
           'Todavía no hay un reporte de progreso. Puedes ver la cola actual en los ajustes de Android.'}</span>}
       </div><span className="cloud-icon">☁</span></section>
-      {reviewOpen && datasetId ? <Review uid={user.uid} datasetId={datasetId} /> : <section className="records-panel">
+      {reviewOpen && datasetId ? <Review uid={user.uid} datasetId={datasetId} braveAdvice={braveAdvice} /> : <section className="records-panel">
         <div className="panel-heading"><div><h2>Tu actividad</h2><p>Explora tus registros y abre uno para ver sus detalles.</p></div><span className="count-badge">{records.length} en esta página</span></div>
         <div className="filters"><label>Ver<select value={kind} onChange={e => { setKind(e.target.value); setCursors([]); }}>{currentModule.kinds.map(k => <option key={k} value={k}>{labels[k]}</option>)}</select></label>
           {datedKinds.has(kind) && <><label>Desde<input type="date" value={from} disabled={allDates} onChange={e => { setFrom(e.target.value); setCursors([]); }} /></label><label>Hasta<input type="date" value={to} disabled={allDates} onChange={e => { setTo(e.target.value); setCursors([]); }} /></label><label className="check"><input type="checkbox" checked={allDates} onChange={e => { setAllDates(e.target.checked); setCursors([]); }} /> Todo el historial</label></>}

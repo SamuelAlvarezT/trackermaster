@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -13,7 +13,9 @@ export const baseConfigured = Object.values(config).every(Boolean);
 export const configured = baseConfigured && Boolean(ownerUid);
 const app = baseConfigured ? initializeApp(config) : null;
 export const auth = app ? getAuth(app) : null;
-export const database = app ? getFirestore(app) : null;
+export const database = app ? initializeFirestore(app,{
+  localCache:persistentLocalCache({tabManager:persistentMultipleTabManager()}),
+}) : null;
 export async function login() {
   if (!auth) throw new Error('Configura Firebase antes de iniciar sesión.');
   const provider = new GoogleAuthProvider();
