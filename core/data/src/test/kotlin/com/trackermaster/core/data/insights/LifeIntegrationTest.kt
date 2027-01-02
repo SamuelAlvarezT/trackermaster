@@ -37,6 +37,30 @@ class LifeIntegrationTest {
         journal=JournalRepository(db.journalDao(),db,clock);repo=LifeRepository(db,journal,clock)
     }
     @After fun close() {db.close()}
+
+    @Test fun invalidGeminiReportPreservesSavedReviewAndDoesNotSendDiaryByDefault() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val service = LifeReviews(repo, db, clock, LifeApiKey(context))
+        journal.save(entry(null))
+        val local = service.generate(LifePeriod.LAST_SEVEN, day)
+        val failure = runCatching {
+            service.generate(LifePeriod.LAST_SEVEN, day, true, true, null) { prompt, consent ->
+                assertEquals(GeminiReportPrivacy(), consent)
+                assertFalse(prompt.contains("\"metric\":\"journal\""))
+                assertFalse(prompt.contains("Secret personal body"))
+                """{"summary":"Faltan campos"}"""
+            }
+        }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("formato inválido"))
+        assertEquals(listOf(local.id), repo.reviews().first().map { it.id })
+
+        val generated = service.generate(LifePeriod.LAST_SEVEN, day, true, true, null) { _, _ ->
+            """{"summary":"Hubo avance.","difficulties":[],"actions":["Revisa la agenda."]}"""
+        }
+        assertTrue(generated.analysis.contains("### Acciones sugeridas"))
+        assertEquals(setOf(local.id, generated.id), repo.reviews().first().map { it.id }.toSet())
+    }
+
     private suspend fun counter() = db.habitDao().insert(HabitEntity(name="Secret habit",progressType="COUNTER",scheduleType="DAILY",targetCount=10,colorArgb=0,createdEpochDay=day.minusDays(5).toEpochDay(),creationDateKnown=true))
     private fun entry(habit: Long?,count: Int=2) = JournalEntry(title="Secret title",richTextHtml="Secret personal body",createdAt=day.atTime(10,0),updatedAt=day.atTime(10,0),contentDate=day,habitId=habit,contribution=count,attachments=listOf(Attachment(path="/private/photo.jpg",mimeType="image/jpeg")))
     @Test fun editingMovingTrashingAndRestoringOnlyChangesOwnContribution() = runTest {

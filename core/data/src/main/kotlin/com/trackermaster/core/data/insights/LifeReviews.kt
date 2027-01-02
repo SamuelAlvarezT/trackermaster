@@ -6,6 +6,7 @@ import com.trackermaster.core.data.progress.ProgressClock
 import com.trackermaster.core.data.mapper.toEpochMilli
 import com.trackermaster.core.database.*
 import com.trackermaster.core.domain.insights.*
+import com.trackermaster.core.domain.model.FocusCategoryType
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -23,17 +24,50 @@ import javax.inject.*
 
 /** Deliberate allowlist: personal titles, notes, bodies, names and image paths cannot reach the API. */
 object AggregatePayload {
-    fun encode(report: LifeReport): String = JSONObject().apply {
+    private val basicMetrics = setOf(
+        "reading_minutes", "sleep_hours", "habits", "habits_not_done", "habits_unrecorded",
+        "tasks_done", "tasks_pending", "tasks_overdue", "tasks_ontime", "focus", "sessions"
+    ) + FocusCategoryType.entries.map { "focus_${it.name}" }
+    private val moneyMetric = Regex("(income|expense|balance)_[A-Z]{3}|budget_(\\d+|unknown)")
+    private val journalMetrics = setOf("journal", "frequency", "dreams")
+    private val basicGoals = setOf(GoalSource.HABIT, GoalSource.TASK, GoalSource.FOCUS)
+
+    fun encode(report: LifeReport, privacy: GeminiReportPrivacy = GeminiReportPrivacy()): String {
+        val metrics = report.metrics.filter { metric ->
+            when {
+                report.includesHealthSleep && metric.key == "sleep_hours" -> false
+                metric.key in basicMetrics -> true
+                metric.key in journalMetrics -> privacy.journal
+                moneyMetric.matches(metric.key) -> privacy.money
+                else -> false
+            }
+        }.mapIndexed { index, metric ->
+            if (metric.key.startsWith("budget_") && metric.key != "budget_unknown") {
+                metric.copy(key = "budget_${index + 1}")
+            } else metric
+        }
+        val goals = report.goals.filter { (goal, _) ->
+            goal.source in basicGoals || (privacy.money && goal.source == GoalSource.SAVINGS)
+        }
+        return serialize(report, metrics, goals)
+    }
+
+    internal fun localFingerprint(report: LifeReport, goalVersions: String): String {
+        val metrics = report.metrics.filterNot { report.includesHealthSleep && it.key == "sleep_hours" }
+        return fingerprint(serialize(report, metrics, report.goals) + goalVersions)
+    }
+
+    private fun serialize(report: LifeReport, metrics: List<LifeMetric>, goals: List<Pair<LifeGoal, Double>>): String = JSONObject().apply {
         put("from",report.comparison.current.start);put("to",report.comparison.current.end)
         put("previousFrom",report.comparison.previous.start);put("previousTo",report.comparison.previous.end)
-        put("metrics",JSONArray().apply { report.metrics.filterNot { report.includesHealthSleep && it.key == "sleep_hours" }.forEach { m ->
+        put("metrics",JSONArray().apply { metrics.forEach { m ->
             put(JSONObject().put("metric",m.key).put("unit",m.unit)
                 .put("value",if (m.hasData) m.value else JSONObject.NULL)
                 .put("previous",if (m.previousHasData) m.previous else JSONObject.NULL))
         } })
         if (!report.includesHealthSleep) put("sleepNights",report.sleepDaily.size)
-        put("goalCount",report.goals.size)
-        put("goals",JSONArray().apply { report.goals.forEachIndexed { index,(goal,value) ->
+        put("goalCount",goals.size)
+        put("goals",JSONArray().apply { goals.forEachIndexed { index,(goal,value) ->
             put(JSONObject().put("id","goal_${index+1}").put("ratio",GoalRules.ratio(value,goal.target)).put("completed",goal.status=="COMPLETED")
                 .put("planSteps",goal.steps.size).put("completedSteps",goal.steps.count { it.completed }))
         } })
@@ -44,6 +78,19 @@ object AggregatePayload {
 @Singleton
 class LifeApiKey @Inject constructor(@ApplicationContext context: Context): ProtectedString(context,"life-gemini") {
     val usage = AiMeter(context)
+    private val privacyPrefs = context.getSharedPreferences("gemini_report_privacy", Context.MODE_PRIVATE)
+    private val privacyState = kotlinx.coroutines.flow.MutableStateFlow(
+        GeminiReportPrivacy(privacyPrefs.getBoolean("money", false), privacyPrefs.getBoolean("journal", false))
+    )
+    val reportPrivacy: kotlinx.coroutines.flow.StateFlow<GeminiReportPrivacy> = privacyState
+
+    @Synchronized
+    fun setReportPrivacy(money: Boolean? = null, journal: Boolean? = null) {
+        val current = privacyState.value
+        val updated = GeminiReportPrivacy(money ?: current.money, journal ?: current.journal)
+        check(privacyPrefs.edit().putBoolean("money", updated.money).putBoolean("journal", updated.journal).commit())
+        privacyState.value = updated
+    }
 }
 
 open class ProtectedString(context: Context, private val alias: String) {
@@ -86,21 +133,34 @@ class LifeReviews @Inject constructor(private val repo: LifeRepository,private v
         return generate(LifePeriod.LAST_SEVEN,sunday.minusDays(1),withAi=true,scheduledId="weekly-$sunday")
     }
 
-    suspend fun generate(period: LifePeriod,anchor: LocalDate,withAi: Boolean=false,refresh: Boolean=false,scheduledId: String?=null): ReviewRecord = mutex.withLock {
+    suspend fun generate(period: LifePeriod,anchor: LocalDate,withAi: Boolean=false,refresh: Boolean=false,scheduledId: String?=null): ReviewRecord =
+        generate(period, anchor, withAi, refresh, scheduledId) { prompt, privacy ->
+            askGemini(prompt, structured = true, schema = GeminiReviewContract.schema(), privacy = privacy)
+        }
+
+    internal suspend fun generate(
+        period: LifePeriod, anchor: LocalDate, withAi: Boolean, refresh: Boolean, scheduledId: String?,
+        requestReport: suspend (String, GeminiReportPrivacy) -> String
+    ): ReviewRecord = mutex.withLock {
         if (scheduledId != null) repo.reviews().first().firstOrNull { it.id == scheduledId }?.let { return@withLock it }
         val report=repo.report(period,anchor).first()
-        val payload=AggregatePayload.encode(if (scheduledId == null) report
-            else report.copy(metrics=report.metrics.filterNot { it.title.startsWith("Money") }))
-        // Personal text stays local; this hash also invalidates a local review after editing a plan.
-        val fingerprint=AggregatePayload.fingerprint(payload+report.goals.joinToString { LifeJson.goal(it.first) })
+        val privacy = keys.reportPrivacy.value
+        val payload = if (withAi) AggregatePayload.encode(report, privacy) else ""
+        val calculated = report.calculatedText()
+        val goalVersions = report.goals.joinToString { LifeJson.goal(it.first) }
+        val localFingerprint = AggregatePayload.localFingerprint(report, goalVersions)
+        val fingerprint = if (withAi) AggregatePayload.fingerprint("gemini-report-v2:$localFingerprint:$payload") else localFingerprint
         val span=report.comparison.current
         val existing=repo.reviews().first().firstOrNull { it.period==period.name && it.start==span.start && it.end==span.end && it.provisional==report.comparison.provisional && it.fingerprint==fingerprint && (!withAi || it.analysis.startsWith("Interpretación de IA")) }
         if(existing!=null && !refresh && scheduledId==null) return@withLock existing
-        val text=if(withAi) "Interpretación de IA · Gemini\n" + askGemini(
-            "Interpreta estas estadísticas en español. Usa las cifras entregadas. Resume el progreso, las dificultades y tres acciones concretas. Usa Markdown válido: un espacio después de ###, negrita con **texto**, listas con - o 1. y espacio. No incluyas bloques de código. Distingue hechos, sugerencias y ausencia de datos. El sueño es una estimación por uso del teléfono. Datos: $payload"
+        val text = if (withAi) GeminiReviewContract.render(
+            requestReport(
+                "Interpreta estas estadísticas. ${GeminiReviewContract.INSTRUCTIONS} El sueño es una estimación. Datos: $payload",
+                privacy
+            )
         ) else localAdvice(report)
         val record=ReviewRecord(scheduledId ?: java.util.UUID.randomUUID().toString(),period.name,span.start,span.end,report.comparison.provisional,
-            clock.wallMs(),fingerprint,report.calculatedText(),text)
+            clock.wallMs(),fingerprint,calculated,text)
         db.lifeDao().saveReview(LifeReviewEntity(record.id,record.period,record.start.toEpochDay(),record.end.toEpochDay(),record.provisional,record.createdAt,record.fingerprint,record.calculated,record.analysis))
         record
     }
@@ -136,34 +196,82 @@ class LifeReviews @Inject constructor(private val repo: LifeRepository,private v
         if(report.metrics.first { it.key=="focus" }.value==0.0) appendLine("- Si el trabajo concentrado forma parte de tu plan, registra una sesión de Focus.")
         append("Los progresos manuales utilizan la última versión guardada hasta la fecha consultada; no se inventan estados anteriores al primer registro.")
     }
-    internal suspend fun askGemini(prompt: String, structured: Boolean = false): String = withContext(Dispatchers.IO) {
+    internal suspend fun askGemini(
+        prompt: String,
+        structured: Boolean = false,
+        schema: JSONObject? = null,
+        privacy: GeminiReportPrivacy? = null
+    ): String = withContext(Dispatchers.IO) {
         val key=keys.read() ?: error("Configura una clave válida de un proyecto gratuito sin facturación")
-        val model=keys.usage.reserve()
+        val model = keys.usage.model
+        val config = JSONObject().put("maxOutputTokens",1800).put("temperature",0.3)
+        if (structured) config.put("responseMimeType","application/json")
+        if (schema != null) config.put("responseJsonSchema", schema)
+        val body = JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",prompt)))))
+            .put("generationConfig",config).toString()
+        val response = GeminiRetry.execute(minimumDelayMs = keys.usage.minimumSpacing(model), request = {
+            check(privacy == null || keys.reportPrivacy.value == privacy) { "Cambió el permiso de datos. Genera el informe de nuevo." }
+            check(keys.configured()) { "Configura una clave API de Gemini." }
+            keys.usage.reserve(model)
+            check(privacy == null || keys.reportPrivacy.value == privacy) { "Cambió el permiso de datos. Genera el informe de nuevo." }
+            requestGemini(model, key, body)
+        })
+        when (response.status) {
+            200 -> readAnswer(model, response.body)
+            400,401,403 -> error("Clave inválida, acceso denegado o modelo no disponible. Revisa la configuración en AI Studio.")
+            429 -> {
+                when (GeminiRetry.classify(response.body)) {
+                    GeminiRetry.Limit.DAILY -> {
+                        keys.usage.blockDaily(model)
+                        error("Se agotó la cuota diaria de Gemini. Se reinicia a medianoche, hora del Pacífico. Se conserva la revisión anterior.")
+                    }
+                    GeminiRetry.Limit.TEMPORARY -> {
+                        keys.usage.cooldown()
+                        error("Gemini alcanzó un límite temporal. Inténtalo más tarde. Se conserva la revisión anterior.")
+                    }
+                    GeminiRetry.Limit.UNKNOWN -> {
+                        keys.usage.cooldown()
+                        error("Gemini rechazó la solicitud por cuota. Revisa AI Studio. Se conserva la revisión anterior.")
+                    }
+                }
+            }
+            else -> error("API no disponible (${response.status}). Se conserva la revisión anterior.")
+        }
+    }
+
+    private fun requestGemini(model: String, key: String, body: String): GeminiRetry.Response {
         val connection=URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as javax.net.ssl.HttpsURLConnection
         try {
             connection.requestMethod="POST";connection.connectTimeout=15000;connection.readTimeout=30000;connection.doOutput=true
+            connection.instanceFollowRedirects = false
             connection.setRequestProperty("Content-Type","application/json");connection.setRequestProperty("x-goog-api-key",key)
-            val config = JSONObject().put("maxOutputTokens",1800).put("temperature",0.3)
-            if (structured) config.put("responseMimeType","application/json")
-            val body=JSONObject().put("contents",JSONArray().put(JSONObject().put("parts",JSONArray().put(JSONObject().put("text",prompt)))))
-                .put("generationConfig",config)
-            connection.outputStream.use { it.write(body.toString().toByteArray()) }
-            when(connection.responseCode) {
-                200 -> {
-                    val response=JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-                    keys.usage.record(model,response.optJSONObject("usageMetadata"))
-                    val parts=response.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                    val answer=parts?.let { content -> (0 until content.length()).mapNotNull { index ->
-                        content.optJSONObject(index)?.takeUnless { it.optBoolean("thought") }?.optString("text")
-                    }.joinToString("\n") }.orEmpty()
-                    check(answer.isNotBlank()) { "La API no devolvió un análisis. Se conserva la revisión anterior." }
-                    answer
-                }
-                400,401,403 -> error("Clave inválida, acceso denegado o modelo no disponible. Revisa la configuración en AI Studio.")
-                429 -> { keys.usage.cooldown(); error("Cuota agotada. Inténtalo más tarde; se conserva la última revisión válida.") }
-                else -> error("API no disponible (${connection.responseCode}). Se conserva la última revisión válida.")
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val stream = when (status) {
+                200 -> connection.inputStream
+                429 -> connection.errorStream
+                else -> null
             }
-        } catch(e: java.io.IOException) { error("Sin conexión o tiempo de espera agotado. Se conserva la última revisión válida.") }
+            return GeminiRetry.Response(status, stream?.bufferedReader()?.use { it.readText() }.orEmpty(),
+                connection.getHeaderField("Retry-After"))
+        } catch (_: java.io.IOException) { error("Sin conexión o tiempo de espera agotado. Se conserva la revisión anterior.") }
         finally { connection.disconnect() }
+    }
+
+    private fun readAnswer(model: String, body: String): String {
+        val response = runCatching { JSONObject(body) }.getOrNull()
+            ?: error("Gemini devolvió una respuesta inválida. Se conserva la revisión anterior.")
+        keys.usage.record(model, response.optJSONObject("usageMetadata"))
+        val candidate = response.optJSONArray("candidates")?.optJSONObject(0)
+        val finish = candidate?.optString("finishReason").orEmpty()
+        check(finish.isEmpty() || finish == "STOP") {
+            "Gemini no completó la respuesta. Se conserva la revisión anterior."
+        }
+        val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
+        val answer = parts?.let { content -> (0 until content.length()).mapNotNull { index ->
+            content.optJSONObject(index)?.takeUnless { it.optBoolean("thought") }?.opt("text") as? String
+        }.joinToString("\n") }.orEmpty()
+        check(answer.isNotBlank()) { "Gemini no devolvió un análisis. Se conserva la revisión anterior." }
+        return answer
     }
 }

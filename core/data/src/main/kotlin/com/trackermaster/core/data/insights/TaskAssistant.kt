@@ -116,7 +116,7 @@ class TaskAssistant @Inject constructor(
             val report = life.report(com.trackermaster.core.domain.insights.LifePeriod.LAST_SEVEN,review.end).first()
             val input = JSONObject().put("context",local.getString("context",""))
                 .put("lectura",reading.contextForGemini())
-                .put("progress",JSONObject(AggregatePayload.encode(report.copy(metrics=report.metrics.filterNot { it.title.startsWith("Money") }))))
+                .put("progress",JSONObject(AggregatePayload.encode(report)))
                 .put("tasks",JSONArray(tasks.map { JSONObject().put("id",it.id.toString()).put("title",it.title).put("project",it.project) }))
             val result = JSONObject(reviews.askGemini(
                 """Devuelve {"context":"resumen de hasta 3000 caracteres","goals":[{"title":"","criterion":"","taskIds":[],"steps":[]}]}.

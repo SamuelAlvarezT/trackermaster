@@ -42,6 +42,7 @@ class SettingsViewModel @Inject constructor(
     val meter=geminiKey.usage
     val geminiConfigured = geminiKey.isConfigured
     val geminiTasks = taskAssistant.enabled
+    val geminiReportPrivacy = geminiKey.reportPrivacy
     val geminiError = MutableStateFlow(false)
     fun saveGemini(key: String, enableTasks: Boolean) = viewModelScope.launch {
         geminiError.value = false
@@ -55,6 +56,21 @@ class SettingsViewModel @Inject constructor(
         }
     }
     fun enableGeminiTasks(enabled: Boolean) { taskAssistant.setEnabled(enabled && geminiConfigured.value) }
+    fun shareGeminiReportMoney(enabled: Boolean) = setGeminiReportPrivacy(money = enabled)
+    fun shareGeminiReportJournal(enabled: Boolean) = setGeminiReportPrivacy(journal = enabled)
+
+    private fun setGeminiReportPrivacy(money: Boolean? = null, journal: Boolean? = null) = viewModelScope.launch {
+        geminiError.value = false
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                geminiKey.setReportPrivacy(money, journal)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            geminiError.value = true
+        }
+    }
 
     fun setTheme(mode: ThemeMode) = viewModelScope.launch { repo.setTheme(mode) }
     fun setAccent(i: Int) = viewModelScope.launch { repo.setAccent(i) }

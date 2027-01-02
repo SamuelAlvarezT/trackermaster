@@ -130,20 +130,31 @@ class AiMeter(context: Context) {
         val prefix=day()+model
         return "${prefs.getInt(prefix,0)}/${cap(model)} solicitudes · ${prefs.getLong(prefix+"tokens",0L)} tokens informados"
     }
-    suspend fun reserve():String=mutex.withLock {
-        val selected=model
+    internal fun minimumSpacing(selected: String) = if (selected == options.last()) 15_500L else 6_200L
+    suspend fun reserve(selected: String)=mutex.withLock {
+        require(selected in options)
+        checkProviderDay(selected)
         val now=System.currentTimeMillis()
         val wait=prefs.getLong("next",0L)-now
         check(wait<=16000) { "Pausa de cuota activa. Inténtalo más tarde." }
         if(wait>0) delay(wait)
+        checkProviderDay(selected)
         val prefix=day()+selected
         val count=prefs.getInt(prefix,0)
         check(count<cap(selected)) { "Límite diario local alcanzado" }
-        val interval=if(selected==options.last()) 15500L else 6200L
+        val interval=minimumSpacing(selected)
         val edit=prefs.edit()
         prefs.all.keys.filter { it.startsWith("20") && !it.startsWith(day()) }.forEach { edit.remove(it) }
         check(edit.putInt(prefix,count+1).putLong("next",System.currentTimeMillis()+interval).commit())
-        selected
+    }
+    fun blockDaily(selected: String) {
+        require(selected in options)
+        check(prefs.edit().putString("provider-daily/$selected", day()).commit())
+    }
+    private fun checkProviderDay(selected: String) {
+        check(prefs.getString("provider-daily/$selected", null) != day()) {
+            "Cuota diaria de Gemini agotada hasta medianoche, hora del Pacífico."
+        }
     }
     @Synchronized fun record(selected:String,usage:JSONObject?) {
         val key=day()+selected+"tokens"

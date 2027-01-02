@@ -22,12 +22,54 @@ const authReasons = new Set(['API_KEY_INVALID','API_KEY_SERVICE_BLOCKED','API_KE
   'ACCESS_TOKEN_TYPE_UNSUPPORTED','SERVICE_DISABLED','PERMISSION_DENIED','UNAUTHENTICATED',
   'RESOURCE_EXHAUSTED','INVALID_ARGUMENT','FAILED_PRECONDITION']);
 export async function safeHttpStatus(res: Response): Promise<string> {
-  const status = 'HTTP '+res.status;
   try {
-    const body=await res.json() as {error?:{status?:string;details?:{reason?:string}[]}};
-    const reason=body.error?.details?.map(d=>d.reason).find(r=>r && authReasons.has(r)) ?? body.error?.status;
-    return reason && authReasons.has(reason) ? `${status}:${reason}` : status;
-  } catch { return status; }
+    return geminiHttpStatus(res.status, await res.json());
+  } catch { return 'HTTP '+res.status; }
+}
+
+type QuotaError = {
+  error?: {
+    status?: string;
+    message?: string;
+    details?: {
+      '@type'?: string;
+      reason?: string;
+      metadata?: Record<string, string>;
+      violations?: { quotaId?: string; quotaMetric?: string; description?: string }[];
+      retryDelay?: string;
+    }[];
+  };
+};
+
+export function geminiHttpStatus(code: number, body: QuotaError | undefined): string {
+  const status = 'HTTP ' + code;
+  const details = Array.isArray(body?.error?.details) ? body.error.details : [];
+  const reason = details.map(detail => detail?.reason).find(item => item && authReasons.has(item)) ?? body?.error?.status;
+  return reason && authReasons.has(reason) ? `${status}:${reason}` : status;
+}
+
+/** A Retry-After hint alone cannot distinguish a daily quota from a burst limit. */
+export function geminiTemporary429Delay(body: QuotaError | undefined, retryAfter?: string | null): number | undefined {
+  const details = Array.isArray(body?.error?.details) ? body.error.details : [];
+  const hints = [body?.error?.message];
+  for (const detail of details) {
+    if (detail?.['@type'] === 'type.googleapis.com/google.rpc.QuotaFailure' && Array.isArray(detail.violations)) {
+      for (const violation of detail.violations) hints.push(violation?.quotaId, violation?.quotaMetric, violation?.description);
+    } else if (detail?.['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo') {
+      hints.push(detail.reason, detail.metadata?.quota_limit, detail.metadata?.quota_metric,
+        detail.metadata?.quotaLimit, detail.metadata?.quotaMetric);
+    }
+  }
+  const labels = hints.filter((hint): hint is string => typeof hint === 'string');
+  if (labels.some(hint => /per[ _-]*day|daily|\brpd\b|\btpd\b|billing[ _-]*(disabled|required|not[ _-]*enabled)|spend[ _-]*limit|monthly|per[ _-]*month/i.test(hint))) return;
+  if (!labels.some(hint => /per[ _-]*(minute|second)|\brpm\b|\btpm\b/i.test(hint))) return;
+  const header = retryAfter?.trim();
+  const headerMs = !header ? 0 : /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  const detailMs = details
+    .filter(detail => detail?.['@type'] === 'type.googleapis.com/google.rpc.RetryInfo')
+    .map(detail => typeof detail.retryDelay === 'string' && /^\d+(?:\.\d{1,9})?s$/.test(detail.retryDelay)
+      ? Math.ceil(Number(detail.retryDelay.slice(0, -1)) * 1000) : 0);
+  return Math.max(0, Number.isNaN(headerMs) ? 0 : headerMs, ...detailMs);
 }
 
 /** Read-only model metadata request: no prompts, personal data, or generation tokens. */

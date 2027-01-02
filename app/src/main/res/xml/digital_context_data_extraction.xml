@@ -7,6 +7,7 @@
         <exclude domain="sharedpref" path="digital_focus_windows.xml" />
         <exclude domain="sharedpref" path="health_sleep_sessions.xml" />
         <exclude domain="sharedpref" path="cloud_sleep_uploads.xml" />
+        <exclude domain="sharedpref" path="gemini_report_privacy.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="digital_location_reminder.xml" />
@@ -15,5 +16,6 @@
         <exclude domain="sharedpref" path="digital_focus_windows.xml" />
         <exclude domain="sharedpref" path="health_sleep_sessions.xml" />
         <exclude domain="sharedpref" path="cloud_sleep_uploads.xml" />
+        <exclude domain="sharedpref" path="gemini_report_privacy.xml" />
     </device-transfer>
 </data-extraction-rules>

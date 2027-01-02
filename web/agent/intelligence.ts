@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Report } from '../src/assistant/engine.ts';
 import type { BraveAdviceContext, BraveAdviceResult } from '../src/digital-context/brave-advice.ts';
-import { networkStatus, safeHttpStatus } from './gemini-diagnostics.ts';
+import { geminiHttpStatus, geminiTemporary429Delay, networkStatus } from './gemini-diagnostics.ts';
 import { isSpecialistModel, specialistCase, SPECIALIST_MODELS } from './specialist-contracts.ts';
 import { reportRoute, validatedSpecialists } from './specialist-routing.ts';
 import { semanticMemory, validVector } from './semantic-memory.ts';
@@ -117,8 +117,12 @@ export function intelligence(dir:string, dataset:string, config:Options, key?:st
     const wait=(lastCall.get(model)??0)+interval-Date.now();
     if(wait>0) await new Promise(resolve=>setTimeout(resolve,wait));
     if(config.quotaDayGuard && config.quotaDayGuard!==quotaDay()) return;
-    lastCall.set(model,Date.now());
-    m.calls++; calls++; usage.calls++; m.last='pending'; persist(path,usage);
+    const requestDay = usage.day;
+    const reserve = () => {
+      lastCall.set(model,Date.now());
+      m.calls++; calls++; usage.calls++; m.last='pending'; persist(path,usage);
+    };
+    reserve();
     const start=Date.now();
     try {
       const interaction=[agent,'gemini-helium','gemini-4-hydrogen'].includes(model);
@@ -139,10 +143,32 @@ export function intelligence(dir:string, dataset:string, config:Options, key?:st
         if(!result.response){m.last=result.status;if(/^HTTP 429\b/.test(m.last))m.limited++;return;}
         x=result.response;
       } else {
-        const res=await fetch(url,{method:'POST',redirect:'error',headers,body:JSON.stringify(body),
-          signal:AbortSignal.timeout(config.syntheticValidation || extendedTimeout ? 90000 : 35000)});
-        if(!res.ok) { if(res.status===429) m.limited++; m.last=await safeHttpStatus(res); return; }
-        x=await res.json();
+        for (let attempt = 1; ; attempt++) {
+          const res=await fetch(url,{method:'POST',redirect:'error',headers,body:JSON.stringify(body),
+            signal:AbortSignal.timeout(config.syntheticValidation || extendedTimeout ? 90000 : 35000)});
+          if (res.ok) {
+            x=await res.json();
+            break;
+          }
+          let error;
+          try { error = await res.json(); } catch { /* Non-JSON responses only provide the HTTP status. */ }
+          const status = geminiHttpStatus(res.status, error);
+          const delay = res.status === 429 && model !== 'ollama' && model !== embedding &&
+            !specialized && !config.syntheticValidation ? geminiTemporary429Delay(error, res.headers?.get('Retry-After')) : undefined;
+          if (attempt < 4 && delay !== undefined && delay <= 60000 && quotaDay() === requestDay &&
+            usage.calls < cap && m.calls < limits[model] && calls < 12) {
+            const backoff = Math.min(60000, Math.max(interval, 1000) * 2 ** (attempt - 1));
+            await new Promise(resolve => setTimeout(resolve, Math.max(delay, backoff)));
+            if (quotaDay() === requestDay && Date.now()-runStart <= 8*60000 &&
+              usage.calls < cap && m.calls < limits[model] && calls < 12 && !providerBlocked) {
+              reserve();
+              continue;
+            }
+          }
+          if(res.status===429 && delay === undefined) m.limited++;
+          m.last=status;
+          return;
+        }
       }
       const u=x.usageMetadata??x.usage??{};
       const tokens=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:0;

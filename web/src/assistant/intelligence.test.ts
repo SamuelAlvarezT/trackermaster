@@ -53,6 +53,25 @@ describe('Centro de IA',()=>{
    await intelligence(path,'x',{dailyLimit:1},'test').review(r);
    expect(request).toHaveBeenCalledTimes(1);expect(r.summary).toBe('original');
  });
+ it('solo reintenta el 429 temporal, con espera creciente y como máximo cuatro intentos',async()=>{
+   vi.useFakeTimers();
+   const times:number[]=[];
+   const quotaError=(quotaId:string)=>({error:{status:'RESOURCE_EXHAUSTED',message:'Check your plan and billing details',
+     details:[{'@type':'type.googleapis.com/google.rpc.QuotaFailure',violations:[{quotaId}]}]}});
+   const request=vi.fn(async()=>{times.push(Date.now());return {ok:false,status:429,
+     json:async()=>quotaError('GenerateRequestsPerMinutePerProjectPerModel')};});
+   vi.stubGlobal('fetch',request);
+   const runner=intelligence(dir(),'x',{model:'gemini-3.5-flash-lite',dailyLimit:8},'test');
+   const review=runner.review(rows()[0]);
+   await vi.runAllTimersAsync();
+   expect((await review).variants).toEqual([]);
+   expect(runner.count()).toBe(4);
+   expect(times.slice(1).map((time,index)=>time-times[index])).toEqual([6000,12000,24000]);
+   request.mockClear();
+   request.mockResolvedValue({ok:false,status:429,json:async()=>quotaError('GenerateRequestsPerDayPerProjectPerModel')});
+   await intelligence(dir(),'x',{dailyLimit:8},'test').review(rows()[0]);
+   expect(request).toHaveBeenCalledTimes(1);
+ });
  it('compara dos respuestas y contabiliza tokens',async()=>{
    const reply='{"summary":"Avanza con calma","actions":["Revisa la agenda"]}';
    vi.stubGlobal('fetch',async()=>({ok:true,json:async()=>({output_text:reply,usageMetadata:{promptTokenCount:12}})}));
