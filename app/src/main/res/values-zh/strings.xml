@@ -25,7 +25,9 @@
     <string name="reminder_title">提醒：%1$s</string>
     <string name="reminder_body">该完成你的习惯了</string>
     <string name="mark_done">完成</string>
-    <string name="snooze">稍后</string>
+    <string name="snooze">15 分钟后提醒</string>
+    <string name="reminder_channel">习惯提醒</string>
+    <string name="reminder_private">你有待完成的习惯</string>
     <string name="widget_habits">习惯进度</string>
     <string name="widget_streaks">连续记录概览</string>
     <string name="widget_mood">心情记录</string>

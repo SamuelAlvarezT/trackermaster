@@ -25,7 +25,9 @@
     <string name="reminder_title">Recordatorio: %1$s</string>
     <string name="reminder_body">Hora de completar tu hábito</string>
     <string name="mark_done">Hecho</string>
-    <string name="snooze">Posponer</string>
+    <string name="snooze">Posponer 15 min</string>
+    <string name="reminder_channel">Recordatorios de hábitos</string>
+    <string name="reminder_private">Tienes un hábito pendiente</string>
     <string name="widget_habits">Progreso de Hábitos</string>
     <string name="widget_streaks">Resumen de Rachas</string>
     <string name="widget_mood">Registro de Ánimo</string>

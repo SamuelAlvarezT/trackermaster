@@ -462,6 +462,9 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
         )
     }
 
+    val reminderContext = LocalContext.current
+    val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { }
     if (reminderHabitData != null) {
         CustomTimePickerDialog(
             initialHour = reminderHabitData?.reminderHour,
@@ -469,6 +472,9 @@ fun HabitsScreen(viewModel: HabitsViewModel = hiltViewModel(), openHabitId: Long
             onDismiss = { reminderHabitData = null },
             onConfirm = { hour, minute ->
                 reminderHabitData?.let { viewModel.saveHabit(it.copy(reminderHour = hour, reminderMinute = minute)) }
+                if (android.os.Build.VERSION.SDK_INT >= 33 && reminderContext.checkSelfPermission(
+                        android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 reminderHabitData = null
             },
             onClear = {

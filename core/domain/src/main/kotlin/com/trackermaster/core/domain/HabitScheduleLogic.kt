@@ -110,7 +110,8 @@ object HabitScheduleLogic {
     fun journalWritingStreak(dates: List<LocalDate>, today: LocalDate = LocalDate.now()): Int {
         val set = dates.toSet()
         var streak = 0
-        var d = today
+        // Today still counts as open: yesterday's streak survives until midnight.
+        var d = if (today in set) today else today.minusDays(1)
         while (d in set) {
             streak++
             d = d.minusDays(1)

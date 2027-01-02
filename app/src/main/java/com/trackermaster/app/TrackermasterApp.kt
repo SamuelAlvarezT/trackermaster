@@ -22,6 +22,7 @@ class TrackermasterApp : Application(), Configuration.Provider {
     @Inject lateinit var expenseRepository: ExpenseRepository
     @Inject lateinit var habitRepository: com.trackermaster.core.data.repository.HabitRepository
     @Inject lateinit var moneyPlanningScheduler: MoneyPlanningScheduler
+    @Inject lateinit var habitReminders: com.trackermaster.app.reminder.HabitReminders
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -50,6 +51,7 @@ class TrackermasterApp : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         observeHabitWidget()
+        appScope.launch { habitReminders.observe() }
         appScope.launch {
             com.trackermaster.core.data.backup.RestoreBootstrap.cleanup(this@TrackermasterApp)
             expenseRepository.seedDefaultCategories()

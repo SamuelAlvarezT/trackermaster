@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="habit_reminder_inexact">Android 可能会延迟几分钟发送此提醒。</string>
+    <string name="habit_reminder_allow_exact">允许准时提醒</string>
+</resources>

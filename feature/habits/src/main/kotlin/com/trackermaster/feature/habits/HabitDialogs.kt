@@ -111,12 +111,29 @@ fun CustomTimePickerDialog(
         initialMinute = initialMinute ?: 0,
         is24Hour = true
     )
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var exact by remember { mutableStateOf(true) }
+    // Checked again on return from the system permission screen.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        exact = android.os.Build.VERSION.SDK_INT < 31 ||
+            context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms()
+        onPauseOrDispose { }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.habit_reminder_title)) },
         text = {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 TimePicker(state = state)
+                if (!exact && android.os.Build.VERSION.SDK_INT >= 31) {
+                    Text(stringResource(R.string.habit_reminder_inexact), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                android.net.Uri.fromParts("package", context.packageName, null)))
+                        }
+                    }) { Text(stringResource(R.string.habit_reminder_allow_exact)) }
+                }
             }
         },
         confirmButton = {
@@ -487,7 +504,10 @@ fun HabitEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = name.isNotBlank() && (!timed || !dynamicEnabled || dynamicValid), onClick = {
+            // Chosen weekdays with none selected would never be due.
+            val needsDays = scheduleType == ScheduleType.WEEKLY || scheduleType == ScheduleType.SPECIFIC_DAYS ||
+                (scheduleType == ScheduleType.CUSTOM && (initialHabit?.scheduleType != ScheduleType.CUSTOM || scheduleEdited))
+            TextButton(enabled = name.isNotBlank() && (!needsDays || scheduleDaysBitmask != 0) && (!timed || !dynamicEnabled || dynamicValid), onClick = {
                 if (name.isNotBlank()) {
                     val count = targetCountStr.toIntOrNull() ?: 1
                     val mins = (targetDurationMinutesStr.toLongOrNull() ?: 10L).coerceIn(1L, 720L)
