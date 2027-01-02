@@ -389,20 +389,39 @@ fun TrackermasterRoot(startTab: String? = null, navigationRequest: Int = 0, canA
             composable(Routes.Tasks.route + "?taskId={taskId}", arguments = listOf(androidx.navigation.navArgument("taskId") {
                 type = androidx.navigation.NavType.StringType; nullable = true; defaultValue = null
             })) { entry -> TasksScreen(initialTaskId = entry.arguments?.getString("taskId")?.toLongOrNull(),
-                onFocus = { navController.navigate(Routes.Focus.route) }) }
+                onFocus = { activity ->
+                    val title = android.net.Uri.encode(activity.title.take(250))
+                    navController.navigate("focus_agenda/${activity.key}/${activity.day}/${activity.estimateMinutes}/${activity.reservedMinutes}?title=$title")
+                }, onPlanningReview = { navController.navigate("planning_reviews") }) }
             composable(Routes.Mood.route) { JournalScreen() }
             composable(Routes.Expense.route) { ExpenseScreen(quickEntry=quickEntry,quickToken=quickToken,onQuickConsumed=onQuickConsumed) }
             composable("unrecorded") { com.trackermaster.app.ui.UnrecordedHabitsScreen(onFocus = { id -> navController.navigate("focus?habitId=$id") }, onBack = { navController.navigate(Routes.Home.route) { launchSingleTop = true } }, onHistory = { id, day -> navController.navigate("habit_history/$id/$day") }) }
             composable(Routes.Focus.route + "?habitId={habitId}", arguments = listOf(androidx.navigation.navArgument("habitId") {
                 type = androidx.navigation.NavType.StringType; nullable = true; defaultValue = null
             })) { entry -> FocusScreen(onStatistics={navController.navigate("focus_insights")}, initialHabitId=entry.arguments?.getString("habitId")?.toLongOrNull(), confirmStopRequest=focusConfirmStop, onStopRequestConsumed=onFocusStopConsumed) }
+            composable("focus_agenda/{activity}/{day}/{estimate}/{reserved}?title={title}",
+                arguments = listOf("activity", "day", "estimate", "reserved", "title").map { name ->
+                    androidx.navigation.navArgument(name) { type = androidx.navigation.NavType.StringType }
+                }) { entry ->
+                val arguments = checkNotNull(entry.arguments)
+                val activity = com.trackermaster.core.domain.model.FocusActivity(
+                    checkNotNull(arguments.getString("activity")), arguments.getString("title").orEmpty(),
+                    java.time.LocalDate.parse(checkNotNull(arguments.getString("day"))),
+                    checkNotNull(arguments.getString("estimate")).toInt(), checkNotNull(arguments.getString("reserved")).toInt(),
+                )
+                FocusScreen(onStatistics = { navController.navigate("focus_insights") }, initialActivity = activity,
+                    confirmStopRequest = focusConfirmStop, onStopRequestConsumed = onFocusStopConsumed)
+            }
             composable(Routes.Journal.route + "?entryId={entryId}", arguments = listOf(androidx.navigation.navArgument("entryId") {
                 type = androidx.navigation.NavType.LongType
                 defaultValue = -1L
             })) { entry ->
                 JournalScreen(initialEntryId = entry.arguments?.getLong("entryId")?.takeIf { it > 0 })
             }
-            composable(Routes.Insights.route) { InsightsScreen(onBack={navController.popBackStack()}) }
+            composable(Routes.Insights.route) { InsightsScreen(onBack={navController.popBackStack()},
+                planningReview = { com.trackermaster.app.tasks.PlanningReviewButton() }) }
+            composable("planning_reviews") { InsightsScreen(initialTab=2,onBack={navController.popBackStack()},
+                planningReview = { com.trackermaster.app.tasks.PlanningReviewButton() }) }
             composable("goals") { InsightsScreen(initialTab=1,onBack={navController.popBackStack()}) }
             composable("focus_insights") { InsightsScreen(initialFilter="Focus",onBack={navController.popBackStack()}) }
             composable("sleep_insights") { InsightsScreen(initialFilter="Sueño",onBack={navController.popBackStack()}) }

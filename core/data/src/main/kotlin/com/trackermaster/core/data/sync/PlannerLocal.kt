@@ -31,6 +31,8 @@ internal class PlannerLocal(private val folder: File) {
                 localState = record.optString("localState").takeIf(String::isNotBlank)?.let { PlanLocalState.valueOf(it) },
                 category = record.optString("category").takeIf(String::isNotBlank)?.let { CalendarCategory.parse(it) },
                 flexible = record.takeIf { it.has("flexible") }?.optBoolean("flexible"),
+                removed = record.optBoolean("removed"),
+                baseRevision = record.optLong("baseRevision"),
             )
         }
     }
@@ -44,6 +46,7 @@ internal class PlannerLocal(private val folder: File) {
                 .put("revision", entry.revision).put("id", entry.id).put("stepId", entry.stepId)
                 .put("localState", entry.localState?.name)
                 .put("category", entry.category?.stored).put("flexible", entry.flexible)
+                .put("removed", entry.removed).put("baseRevision", entry.baseRevision)
         })
         val stream = file.startWrite()
         try {

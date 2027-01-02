@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment, type RulesTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, doc, getDoc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, query, runTransaction, serverTimestamp, setDoc, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 let env: RulesTestEnvironment;
 const key = 'a'.repeat(64); // Emulator fixture only, never a production credential.
@@ -104,6 +104,37 @@ describe('owner read access and Android-only writer capability', () => {
     acknowledgement.update(request, { status: 'applied', writeToken: token });
     await assertSucceeds(acknowledgement.commit());
   });
+  it('keeps a removed choice revision across recreation and rejects stale edits and deletes', async () => {
+    await env.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), `users/${owner}/meta/sync`), { datasetId: 'current' });
+    });
+    const pc = env.authenticatedContext(owner).firestore();
+    const android = env.authenticatedContext(owner).firestore();
+    const day = '2026-12-29';
+    const path = `users/${owner}/plans/current/entries/${day}_7_0`;
+    const pcEntry = doc(pc, path);
+    const androidEntry = doc(android, path);
+    const choice = {day,kind:'choice',activity:'7_0',title:'',start:-1,minutes:30,revision:1,stepId:'old-step'};
+    await assertSucceeds(setDoc(pcEntry, choice));
+    const draftRevision = (await getDoc(pcEntry)).data()?.revision;
+    const removed = { kind:'removed_choice', day, revision:2 };
+    await assertFails(deleteDoc(androidEntry));
+    await assertFails(setDoc(androidEntry, {...removed, minutes:30}));
+    await assertSucceeds(setDoc(androidEntry, removed));
+    await assertFails(setDoc(pcEntry, {...choice, revision:2, minutes:20}));
+    await assertFails(setDoc(pcEntry, choice));
+    await assertSucceeds(setDoc(androidEntry, {...choice, stepId:'new-step', revision:3, minutes:50}));
+
+    const staleSave = (remove: boolean) => runTransaction(pc, async tx => {
+      const current = (await tx.get(pcEntry)).data();
+      if (current?.kind !== 'choice' || current.revision !== draftRevision) throw Error('conflict');
+      if (remove) tx.set(pcEntry, removed);
+      else tx.set(pcEntry, {...choice, revision:2, minutes:15});
+    });
+    await expect(staleSave(false)).rejects.toThrow('conflict');
+    await expect(staleSave(true)).rejects.toThrow('conflict');
+    expect((await getDoc(pcEntry)).data()).toMatchObject({kind:'choice', revision:3, minutes:50, stepId:'new-step'});
+  });
   it('lets Android report its queue and only the owner read it', async () => {
     const db = env.authenticatedContext(owner).firestore();
     const progressPath = `users/${owner}/meta/progress`;
@@ -149,6 +180,7 @@ describe('owner read access and Android-only writer capability', () => {
       closedAt:serverTimestamp(),completed:0,pending:1,unavailable:0,plannedMinutes:30,pendingMinutes:30,
     }}));
     await assertFails(updateDoc(old,{minutes:40,revision:2}));
+    await assertFails(setDoc(old,{kind:'removed_choice',day,revision:2}));
     await assertFails(setDoc(doc(db,path,'entries',day+'_8'),{...choice,activity:'8'}));
     await assertFails(setDoc(review,{day,order:[],important:[],revision:2}));
     await assertSucceeds(updateDoc(old,{stepId:'legacy-0',revision:2}));
@@ -158,12 +190,35 @@ describe('owner read access and Android-only writer capability', () => {
     const move = writeBatch(db);
     const nextDay = '2026-12-30';
     const next = doc(db,path,'entries',nextDay+'_7_0');
-    move.set(next,{...choice,day:nextDay,minutes:45,stepId:'legacy-0'});
-    move.delete(old);
+    const audit = doc(db,path,'reschedules','move-7');
+    const event = {day,destination:nextDay,activity:'7_0',createdAt:serverTimestamp()};
+    await assertSucceeds(setDoc(next,{...choice,day:nextDay}));
+    await assertSucceeds(setDoc(next,{kind:'removed_choice',day:nextDay,revision:2}));
+    await assertFails(setDoc(audit,event));
+    move.set(next,{...choice,day:nextDay,minutes:45,stepId:'legacy-0',revision:3});
+    move.set(old,{kind:'removed_choice',day,revision:4});
+    move.set(audit,event);
     await assertSucceeds(move.commit());
+    await assertSucceeds(getDoc(audit));
+    await assertFails(getDoc(doc(env.authenticatedContext('other').firestore(),path,'reschedules','move-7')));
+    await assertFails(updateDoc(audit,{createdAt:serverTimestamp()}));
     const originalBlock = (await getDoc(doc(db,path,'entries','calendar-block'))).data();
-    if ((await getDoc(old)).exists() || (await getDoc(next)).data()?.stepId !== 'legacy-0' ||
+    if ((await getDoc(old)).data()?.kind !== 'removed_choice' || (await getDoc(old)).data()?.revision !== 4 ||
+        (await getDoc(next)).data()?.stepId !== 'legacy-0' || (await getDoc(next)).data()?.revision !== 3 ||
         originalBlock?.day !== day || originalBlock.start !== 550) throw Error('Rescheduling changed the calendar reference');
+  });
+  it('preserves legacy closures and validates the measured overload of new closures', async () => {
+    const db = env.authenticatedContext(owner).firestore();
+    const day = '2026-12-30';
+    await env.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), `users/${owner}/meta/sync`), {datasetId:'current'});
+    });
+    const ref = doc(db,`users/${owner}/plans/current/days/${day}`);
+    const review = {closedAt:serverTimestamp(),completed:1,pending:2,unavailable:0,plannedMinutes:90,pendingMinutes:70};
+    const plan = {day,order:[],important:[],revision:1};
+    await assertFails(setDoc(ref,{...plan,review:{...review,overloadMinutes:-1}}));
+    await assertSucceeds(setDoc(ref,{...plan,review:{...review,overloadMinutes:35}}));
+    await assertSucceeds(updateDoc(ref,{review:null,revision:2}));
   });
   it('shares the pending habit summary only with the owner and accepts only Android proof', async () => {
     await env.withSecurityRulesDisabled(async context => {

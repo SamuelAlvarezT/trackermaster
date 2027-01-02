@@ -6,6 +6,7 @@ import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, runTransact
 import { database } from '../firebase';
 import { addDays, localDay, type Policy, type Proposal, type Report } from './engine';
 import { formatMinor } from '../model';
+import { PlanningOverview } from '../PlanningOverview';
 
 export function Review({ uid, datasetId, braveAdvice }: { uid: string; datasetId: string; braveAdvice?: BraveAdviceSession }) {
   const [reportRows, setReportRows] = useState<{ key: string; rows: Report[] }>({ key: '', rows: [] }), [selected, setSelected] = useState('');
@@ -16,6 +17,7 @@ export function Review({ uid, datasetId, braveAdvice }: { uid: string; datasetId
   const [checked, setChecked] = useState<number[]>([]), [health, setHealth] = useState<Record<string, unknown>>({});
   const [error, setError] = useState(''), [busy, setBusy] = useState('');
   const [audioNotice,setAudioNotice]=useState('');
+  const [planningOpen, setPlanningOpen] = useState(false);
   const base = `users/${uid}/datasets/${datasetId}`;
   const reportKey = `${base}/${cadence}`;
   const reportsLoaded = reportRows.key === reportKey;
@@ -90,6 +92,9 @@ export function Review({ uid, datasetId, braveAdvice }: { uid: string; datasetId
   return <section className="records-panel assistant-review">
     <div className="panel-heading"><div><h2>Tu revisión</h2><p>Propuestas con evidencia. Tú decides los cambios.</p></div><button className="secondary" onClick={() => window.print()}>Imprimir</button></div>
     <Center key={base} scope={base} health={health} reports={reports} report={report} select={setSelected} />
+    <button aria-expanded={planningOpen} onClick={() => setPlanningOpen(!planningOpen)}>Balance de planificación</button>
+    {planningOpen && <PlanningOverview key={report?.periodEnd ?? 'actual'} uid={uid} dataset={datasetId}
+      day={report?.periodEnd ?? localDay()}/>}
     <DigitalContext compact report={report} uid={uid} dataset={datasetId} advice={braveAdvice} />
     {error && <p role="alert" className="error">{error}</p>}
     <div className="filters"><label>Revisión<select value={cadence} onChange={e => { setCadence(e.target.value); setSelected(''); }}><option value="daily">Diaria</option><option value="weekly">Semanal</option><option value="monthly">Mensual</option></select></label><label>Reporte<select value={report?.id ?? ''} onChange={e => setSelected(e.target.value)}>{reports.map(r => <option key={r.id} value={r.id}>{r.periodStart} · {r.phase === 'provisional' ? 'Provisional' : 'Definitivo'}</option>)}</select></label><button className="secondary" disabled={!report} onClick={download}>Exportar contexto</button></div>

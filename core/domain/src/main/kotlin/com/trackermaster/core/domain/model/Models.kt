@@ -129,6 +129,15 @@ data class FocusSession(
     val actualDurationMs: Long = actualSeconds * 1000L,
     val startedAt: LocalDateTime? = null,
     val habitName: String? = null,
+    val activity: FocusActivity? = null,
+)
+
+data class FocusActivity(
+    val key: String,
+    val title: String,
+    val day: LocalDate,
+    val estimateMinutes: Int,
+    val reservedMinutes: Int,
 )
 
 data class JournalEntry(

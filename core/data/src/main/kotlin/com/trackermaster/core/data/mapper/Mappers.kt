@@ -148,7 +148,14 @@ fun BudgetEntity.toDomain(): Budget = Budget(id, categoryId, limitAmount, period
 
 fun FocusSessionEntity.toDomain(): FocusSession = FocusSession(
     id, FocusCategoryType.valueOf(category), plannedMinutes, actualSeconds,
-    completedAtEpoch?.toLocalDateTime(), completed, habitId, actualDurationMs, startedAtEpoch?.toLocalDateTime(), habitName
+    completedAtEpoch?.toLocalDateTime(), completed, habitId, actualDurationMs, startedAtEpoch?.toLocalDateTime(), habitName,
+    activityKey?.let { key ->
+        val day = agendaDay?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return@let null
+        val title = activityTitle ?: return@let null
+        val estimate = activityEstimate ?: return@let null
+        val reserved = activityReserved ?: return@let null
+        FocusActivity(key, title, day, estimate, reserved)
+    },
 )
 
 fun JournalEntryEntity.toDomain(): JournalEntry = JournalEntry(

@@ -111,19 +111,34 @@ service cloud.firestore {
         let plan = /databases/$(database)/documents/users/$(uid)/plans/$(dataset)/days/$(day);
         return exists(plan) && get(plan).data.get('review', null) != null;
       }
+      function removeChoice() {
+        let p = request.resource.data;
+        return resource.data.kind == 'choice' && p.kind == 'removed_choice'
+          && p.keys().hasOnly(['kind','day','revision'])
+          && p.day == resource.data.day && !agendaClosed(resource.data.day);
+      }
+      function restoreChoice() {
+        let p = request.resource.data;
+        return resource.data.kind == 'removed_choice' && p.kind == 'choice'
+          && p.day == resource.data.day && !agendaClosed(resource.data.day);
+      }
+      function editPlan() {
+        let p = request.resource.data;
+        return p.kind == resource.data.kind && p.activity == resource.data.activity
+          && (!('stepId' in resource.data) || p.stepId == resource.data.stepId)
+          && (!('category' in resource.data) || 'category' in p)
+          && (!('flexible' in resource.data) || 'flexible' in p)
+          && (resource.data.kind == 'block' || p.diff(resource.data).affectedKeys().hasOnly(['stepId','revision'])
+            || !agendaClosed(resource.data.day));
+      }
       allow read: if currentPlan();
       allow create: if currentPlan() && validPlan() && request.resource.data.revision == 1
         && (request.resource.data.kind == 'block' || !agendaClosed(request.resource.data.day));
-      allow update: if currentPlan() && validPlan()
+      // A removed choice retains its revision so recreating its deterministic ID cannot revive a stale draft.
+      allow update: if currentPlan() && request.resource.data.revision is int
         && request.resource.data.revision == resource.data.revision + 1
-        && request.resource.data.kind == resource.data.kind
-        && request.resource.data.activity == resource.data.activity
-        && (!('stepId' in resource.data) || request.resource.data.stepId == resource.data.stepId)
-        && (!('category' in resource.data) || 'category' in request.resource.data)
-        && (!('flexible' in resource.data) || 'flexible' in request.resource.data)
-        && (resource.data.kind == 'block' || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stepId','revision'])
-          || !agendaClosed(resource.data.day));
-      allow delete: if currentPlan() && (resource.data.kind == 'block' || !agendaClosed(resource.data.day));
+        && (removeChoice() || (validPlan() && (restoreChoice() || editPlan())));
+      allow delete: if currentPlan() && resource.data.kind == 'block';
     }
     match /users/{uid}/plans/{dataset}/calendar_series/{series} {
       function calendarOwner() {
@@ -161,12 +176,13 @@ service cloud.firestore {
       }
       function validReview(r) {
         return r == null || (r is map
-          && r.keys().hasOnly(['closedAt','completed','pending','unavailable','plannedMinutes','pendingMinutes'])
+          && r.keys().hasOnly(['closedAt','completed','pending','unavailable','plannedMinutes','pendingMinutes','overloadMinutes'])
           && (r.closedAt == request.time || (resource != null && resource.data.get('review', null) == r))
           && r.completed is int && r.completed >= 0 && r.completed <= 500
           && r.pending is int && r.pending >= 0 && r.pending <= 500
           && r.unavailable is int && r.unavailable >= 0 && r.unavailable <= 500
           && r.plannedMinutes is int && r.plannedMinutes >= 0 && r.plannedMinutes <= 720000
+          && (!('overloadMinutes' in r) || (r.overloadMinutes is int && r.overloadMinutes >= 0 && r.overloadMinutes <= 722000))
           && r.pendingMinutes is int && r.pendingMinutes >= 0 && r.pendingMinutes <= r.plannedMinutes);
       }
       allow read: if currentDayOwner();
@@ -176,6 +192,27 @@ service cloud.firestore {
         && (resource.data.get('review', null) == null ||
           ('review' in request.resource.data && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['review','revision'])));
       allow delete: if false;
+    }
+    match /users/{uid}/plans/{dataset}/reschedules/{event} {
+      function moveExists() {
+        let p = request.resource.data;
+        let source = /databases/$(database)/documents/users/$(uid)/plans/$(dataset)/entries/$(p.day + '_' + p.activity);
+        let target = /databases/$(database)/documents/users/$(uid)/plans/$(dataset)/entries/$(p.destination + '_' + p.activity);
+        return exists(source) && get(source).data.kind == 'choice' && existsAfter(source)
+          && getAfter(source).data.kind == 'removed_choice'
+          && (!exists(target) || get(target).data.kind == 'removed_choice')
+          && existsAfter(target) && getAfter(target).data.kind == 'choice'
+          && getAfter(target).data.minutes == get(source).data.minutes
+          && (!('stepId' in get(source).data) || getAfter(target).data.stepId == get(source).data.stepId);
+      }
+      allow read: if isOwner(uid) && isCurrentDataset(uid, dataset);
+      allow create: if isOwner(uid) && isCurrentDataset(uid, dataset)
+        && request.resource.data.keys().hasOnly(['day','destination','activity','createdAt'])
+        && request.resource.data.day is string && request.resource.data.day.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.destination is string && request.resource.data.destination.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+        && request.resource.data.day != request.resource.data.destination
+        && request.resource.data.activity is string && request.resource.data.activity.matches('[0-9]+(_s?[a-zA-Z0-9-]+)?')
+        && request.resource.data.createdAt == request.time && moveExists();
     }
     match /users/{uid}/meta/progress {
       allow read: if isOwner(uid);

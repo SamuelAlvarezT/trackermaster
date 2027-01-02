@@ -34,6 +34,8 @@ import com.trackermaster.core.domain.model.CalendarView
 import com.trackermaster.core.domain.model.calendarFreeSlots
 import com.trackermaster.core.domain.model.Task
 import com.trackermaster.core.domain.model.TaskStepIdentity
+import com.trackermaster.core.domain.model.FocusActivity
+import com.trackermaster.core.domain.model.focusTotals
 import kotlinx.coroutines.flow.flowOf
 import java.time.LocalDate
 import java.time.ZoneId
@@ -57,7 +59,8 @@ private data class PlannerActivity(
 }
 
 @Composable
-internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Unit, focus: () -> Unit) {
+internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Unit,
+    focus: (FocusActivity) -> Unit, openReviews: () -> Unit) {
     val cloud by vm.cloud.status.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -81,6 +84,9 @@ internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Un
     var edit by remember { mutableStateOf<PlanEntry?>(null) }
     var replan by remember(day) { mutableStateOf<PlanEntry?>(null) }
     var reviewOpen by remember(day) { mutableStateOf(false) }
+    var statisticsOpen by remember { mutableStateOf(false) }
+    val sessions by vm.focusSessions.collectAsStateWithLifecycle(emptyList())
+    val dayFocus = remember(sessions, day) { focusTotals(sessions, day, day.plusDays(1)).associateBy { it.activity.key } }
     var entries by remember(day, cloud.signedIn) { mutableStateOf<List<PlanEntry>?>(null) }
     var dailyPlan by remember(day, cloud.signedIn) { mutableStateOf<PlanDay?>(null) }
     var message by remember { mutableStateOf("") }
@@ -171,6 +177,11 @@ internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Un
     val visibleBlocks = calendarItems(range.days,
         calendarBlocks.filter { it.day != day.toString() } + entries.orEmpty().filterNot { it.choice }, externalBlocks)
     val selectedBlocks = visibleBlocks.filter { it.day == day }
+    fun focusTarget(entry: PlanEntry, activity: PlannerActivity): FocusActivity {
+        val slots = selectedBlocks.filter { it.entry?.let(::resolve)?.key == activity.key }.map { it.slot }
+        val unreserved = calendarFreeSlots(slots, 0, 1440).sumOf { it.end - it.start }
+        return FocusActivity(activity.key, activity.title, day, entry.minutes, 1440 - unreserved)
+    }
 
     fun saveCalendar(next: LocalDate?, action: suspend () -> Unit) {
         if (busy) return
@@ -376,6 +387,12 @@ internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Un
         from = window.start,
         until = window.end,
     )
+    if (statisticsOpen) PlanningDashboard(
+        vm, tasks, day, sessions, capacity,
+        choices.filter { it.key in important }.firstNotNullOfOrNull { resolve(it)?.takeUnless { row -> row.done }?.title }
+            ?: choices.firstNotNullOfOrNull { resolve(it)?.takeIf { row -> !row.done && (row.task.impact ?: 0) >= 4 }?.title },
+        { statisticsOpen = false }, openReviews,
+    )
     fun moveChoice(key: String, delta: Int) {
         val plan = dailyPlan ?: return
         val index = choiceKeys.indexOf(key)
@@ -417,7 +434,7 @@ internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Un
             }
         },
         confirmButton = {
-                TextButton({ changeReview(if (closed) null else review) },
+                TextButton({ changeReview(if (closed) null else review.copy(overloadMinutes = capacity?.excess)) },
                     enabled = !busy && (closed || choices.none { it.localState != null })) {
                 Text(if (closed) "Reabrir día" else "Cerrar día")
             }
@@ -472,6 +489,7 @@ internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Un
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(back) { Text("‹ Tareas") }
                 Text("Agenda", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                TextButton({ statisticsOpen = true }) { Text("Balance") }
                 TextButton({ day = LocalDate.now() }) { Text("Hoy") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -559,13 +577,22 @@ internal fun PlannerScreen(tasks: List<Task>, vm: TasksViewModel, back: () -> Un
             if (localState != null) {
                 Text(if (localState == PlanLocalState.PENDING) "Elección pendiente de sincronizar"
                     else "La cuenta tiene otra versión de esta elección.")
+                if (localState == PlanLocalState.PENDING && activity?.done == false)
+                    TextButton({ focus(focusTarget(item, activity)) }) { Text("Focus") }
                 TextButton({ save(item, true) }, enabled = !busy) { Text("Quitar copia local") }
                 return@items
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ edit = item }, enabled = !closed) { Text("${item.minutes} min") }
-                if (activity?.done == false) TextButton(focus) { Text("Focus") }
+                if (activity?.done == false) TextButton({ focus(focusTarget(item, activity)) }) { Text("Focus") }
                 if (activity?.done == true) Text("Hecha")
+            }
+            activity?.let { selected -> dayFocus[selected.key] }?.let { total ->
+                Text("${total.sessionCount} sesiones · ${total.effectiveMs / 60_000} min efectivos · ${total.activity.reservedMinutes} min reservados")
+                if (!closed && activity?.done == false && total.remainingMinutes > 0L &&
+                    total.remainingMinutes != item.minutes.toLong()) TextButton({
+                    edit = item.copy(minutes = total.remainingMinutes.toInt())
+                }, enabled = !busy) { Text("Ajustar restante · ${total.remainingMinutes} min") }
             }
             if (dailyPlan != null && !closed) {
                 Row {

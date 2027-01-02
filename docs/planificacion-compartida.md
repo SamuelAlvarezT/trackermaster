@@ -8,7 +8,7 @@ En Android se entra por Tasks → Agenda. En la web se entra por Agenda. Las dos
 
 Prueba real en Samsung A33 y Brave, 16 de diciembre de 2026. Se creó TM-Sync-1612-PC en Agenda y se completó en el móvil. Se creó TM-Sync-1612-A en el móvil y se completó en el PC. Las dos aparecieron en Completadas en PC y salieron de Pendientes en Android. El primer envío había finalizado. El contador puede volver a crecer cuando hay una sesión de Focus en curso.
 
-La agenda referencia las tareas y pasos de Android. El PC permite elegirlos para un día y administra compromisos y bloques en la semana. Desde Lista maestra se pueden enviar solicitudes de creación, adición de pasos, cierre y reapertura. Android muestra la agenda de un día con accesos para completar, reabrir y abrir Focus. El botón Focus abre el temporizador general. La asociación de sesiones con tareas sigue pendiente.
+La agenda referencia las tareas y pasos de Android. El PC permite elegirlos para un día y administrar compromisos y bloques. Desde Lista maestra se pueden enviar solicitudes de creación, adición de pasos, cierre y reapertura. El botón Focus de una elección abre el temporizador con esa tarea o paso.
 
 El PC deja las solicitudes en `users/{uid}/plans/{dataset}/requests`. Al estar en primer plano, Android revisa las solicitudes aproximadamente cada 30 segundos después de sincronizar. Una transacción local guarda cada cambio junto con el comprobante de la operación. Si se interrumpe el envío de la confirmación, el teléfono puede repetirla sin duplicar la tarea. Si la tarea cambió de versión o hay una edición local pendiente, se comunica un conflicto para que el usuario revise la versión reciente. La tarea aparece en el PC cuando Android publica el registro. La cola de solicitudes y los reportes de progreso también dependen de la disponibilidad de Firebase.
 
@@ -61,6 +61,23 @@ Validación de esta fase.
 - La jornada inicial es de 08:00 a 18:00 y se guarda en cada dispositivo. Los bloques compartidos usan las horas locales. Los eventos externos con zona horaria conocida se muestran en la hora local del dispositivo.
 - Pasaron 167 pruebas de PC, 143 pruebas unitarias de Android y 24 pruebas del emulador de Firestore. Se verificó en el emulador que mover una ocurrencia conserva su vínculo con el paso y el horario de la serie. Brave abrió la compilación de PC en un perfil aislado. Las reglas activas se cotejaron con la versión probada.
 - El APK del Samsung se actualizó sobre la instalación existente, con comprobación de firma y hash. En el teléfono se recorrieron las vistas de día, semana y mes y se abrió el menú de recurrencia. La cita de prueba se canceló.
+
+## Fase 4. Focus vinculado a la agenda
+
+- En Android, el botón Focus de una elección abre el temporizador con el nombre, los minutos elegidos y la reserva de esa tarea o microtarea. Iniciar, pausar y terminar usan el temporizador existente. Una sesión parcial conserva el tiempo efectivo y el estado de la tarea solo cambia desde sus controles de cumplimiento.
+- Room 23 añade los datos del vínculo a la sesión. El historial anterior conserva su categoría y vínculo con hábitos. Las sesiones nuevas usan el identificador estable del paso y el mismo canal de sincronización de Focus.
+- Android y PC muestran las sesiones acumuladas y proponen el tiempo restante. El ajuste de minutos pasa por el editor de la elección. Para comparar con lo planeado se cuenta la estimación y reserva inicial una vez por actividad y fecha.
+
+## Fases 5 y 6. Balance y asistente
+
+- **Agenda → Balance** ofrece el cierre del día, el balance semanal o mensual, Focus frente al período anterior, actividades de alto impacto completadas, tiempo efectivo por impacto y actividad, reprogramaciones y sobrecarga en cierres medidos.
+- Los movimientos nuevos registran la reprogramación en la misma transacción que mueve la elección. El registro histórico comienza con esta versión. Los cierres antiguos pueden carecer de una medición de sobrecarga.
+- **Estadísticas → Revisiones → Balance de planificación** abre el mismo balance en Android. PC lo ofrece en el asistente. Las sugerencias de prioridad y carga se calculan localmente con los datos de la agenda.
+- Android incluye los objetivos existentes y el bienestar digital cuando hay cobertura y aplicaciones clasificadas como distractoras. También resume los días con datos de sueño, hábitos y Focus. PC cruza Focus con los datos de sueño ya compartidos y conserva las secciones de hábitos y Contexto Digital del asistente. El cálculo describe observaciones y usa las fuentes configuradas por la persona.
+- Validación. La migración 22 → 23 conservó sesiones anteriores. Una prueba registró dos sesiones ligadas al mismo paso y confirmó que el tiempo de pausa se excluye, la reserva se cuenta una vez y el paso sigue pendiente. En PC se verificaron el balance semanal y mensual con datos de prueba y el arranque de la compilación en Brave. Las reglas en producción coinciden con las que pasaron las 25 pruebas del emulador.
+- Compilaron Android y PC. Pasaron 166 pruebas unitarias de Android y 172 de PC. En el Samsung A33 se comprobó la firma del APK de las fases 4–6 y se verificó el hash tras actualizar la instalación existente.
+- Prueba con Samsung A33 y Brave, 1 de enero de 2027. Focus se inició desde Agenda para «Prueba Focus TM 4387 · Paso temporal 4387». El historial del teléfono registró una sesión parcial de 01:05. En la Agenda autenticada de PC, la misma microtarea mostró una sesión, un minuto efectivo y el ajuste sugerido a 24 minutos. La microtarea de prueba siguió pendiente.
+- Puntos de entrada. Android usa `PlannerScreen.kt`, `PlanningDashboard.kt`, `FocusScreens.kt` y `InsightsScreens.kt`. PC usa `Planner.tsx`, `PlanningOverview.tsx` y `Review.tsx`. El almacenamiento se apoya en `FocusProgressRepository.kt`, `FocusPlanningMigration.kt`, `PlannerRepository.kt` y `firestore.rules`.
 
 ## Qué se puede aprovechar
 

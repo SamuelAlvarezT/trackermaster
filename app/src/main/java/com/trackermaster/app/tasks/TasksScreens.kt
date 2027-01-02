@@ -60,7 +60,10 @@ class TasksViewModel @Inject constructor(
     val decisionClient: com.trackermaster.core.data.insights.TaskDecisionClient,
     val transcribeClient: com.trackermaster.core.data.insights.TaskTranscribeClient,
     val life: com.trackermaster.core.data.insights.LifeRepository,
+    focus: com.trackermaster.core.data.repository.FocusRepository,
+    val digitalUsage: com.trackermaster.core.data.insights.DigitalUsageHistory,
 ) : ViewModel() {
+    val focusSessions = focus.observeSessions()
     val tasks = repo.observeAllTasks().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -133,13 +136,14 @@ fun TasksScreen(
     modifier: Modifier = Modifier,
     initialTaskId: Long? = null,
     vm: TasksViewModel = hiltViewModel(),
-    onFocus: () -> Unit = {},
+    onFocus: (com.trackermaster.core.domain.model.FocusActivity) -> Unit = {},
+    onPlanningReview: () -> Unit = {},
 ) {
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     var showAgenda by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     if (showAgenda) {
         androidx.activity.compose.BackHandler { showAgenda = false }
-        PlannerScreen(tasks, vm, { showAgenda = false }, onFocus)
+        PlannerScreen(tasks, vm, { showAgenda = false }, onFocus, onPlanningReview)
         return
     }
     var newTaskText by remember { mutableStateOf("") }

@@ -47,13 +47,31 @@ class FocusProgressRepository @Inject constructor(private val db: TrackermasterD
         }
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
-    suspend fun start(category: FocusCategoryType, minutes: Int, habitId: Long?): Long = db.withTransaction {
+    suspend fun start(category: FocusCategoryType, minutes: Int, habitId: Long?, activity: FocusActivity? = null): Long = db.withTransaction {
         require(minutes in 1..720)
         check(dao.runtime()?.status !in listOf("RUNNING","PAUSED")) { "An active focus session already exists" }
+        require(activity == null || habitId == null)
         val habit=habitId?.let { db.habitDao().getById(it)?.also { h -> require(!h.archived) } ?: error("Habit unavailable") }
+        val taskTitle = activity?.let { target ->
+            require(target.estimateMinutes in 1..1440 && target.reservedMinutes in 0..1440)
+            val task = target.key.substringBefore('_').toLongOrNull()?.let { db.taskDao().taskById(it)?.toDomain() }
+                ?: error("Task unavailable")
+            require(!task.archived && task.cancelledAtEpoch == null)
+            if (target.key == task.id.toString()) {
+                require(!task.completed)
+                task.title
+            } else {
+                val step = task.subtasks.firstOrNull { TaskStepIdentity.activity(task.id, it.stableId) == target.key }
+                    ?: error("Step unavailable")
+                require(!step.completed)
+                "${task.title} · ${step.title}"
+            }
+        }
         val wall=clock.wallMs()
         val id=db.focusDao().insert(FocusSessionEntity(category=category.name,plannedMinutes=minutes,
-            startedAtEpoch=wall,habitId=habitId,habitName=habit?.name))
+            startedAtEpoch=wall,habitId=habitId,habitName=habit?.name,
+            activityKey=activity?.key,activityTitle=taskTitle?.take(250),agendaDay=activity?.day?.toString(),
+            activityEstimate=activity?.estimateMinutes,activityReserved=activity?.reservedMinutes))
         dao.saveRuntime(FocusRuntimeEntity(sessionId=id,category=category.name,habitId=habitId,
             plannedMs=minutes*60_000L,effectiveMs=0,status="RUNNING",lastElapsedMs=clock.elapsedMs(),lastWallMs=wall,bootCount=clock.bootCount()))
         id

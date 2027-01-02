@@ -5,9 +5,11 @@ import { App } from './App';
 import { today } from './model';
 
 const fixture = vi.hoisted(() => ({ dataset: true, progress: false, legacyEntries: false, writes: [] as Record<string, unknown>[],
+  entryIds: [] as string[],
   dailyWrites: [] as Record<string, unknown>[],
   deletedEntries: [] as string[],
   agendaHabits: [] as {id:string;minutes:number|null}[],
+  focusSessions: [] as Record<string,unknown>[],
   calendarSeries: [] as Record<string,unknown>[],
   seriesWrites: [] as Record<string,unknown>[],
   requests: [] as Record<string, unknown>[] }));
@@ -19,6 +21,7 @@ vi.mock('firebase/auth', () => ({ onAuthStateChanged: (_: unknown, callback: (us
 vi.mock('firebase/firestore', () => {
   const reference = (_: unknown, ...parts: string[]) => ({ path: parts.join('/') });
   const constraint = (...args: unknown[]) => args;
+  const entryId = (index: number) => fixture.entryIds[index] ?? String(index);
   return {
     doc: reference, collection: reference, query: (ref: unknown) => ref,
     addDoc: async (_ref: unknown, data: Record<string,unknown>) => fixture.requests.push(data),
@@ -27,7 +30,7 @@ vi.mock('firebase/firestore', () => {
       get: async (ref: {path:string}) => {
         const id = ref.path.split('/').at(-1) ?? '';
         const row = ref.path.includes('/calendar_series/') ? fixture.calendarSeries.find(series=>series.id===id)
-          : ref.path.includes('/entries/') && /^\d+$/.test(id) ? fixture.writes[Number(id)] : undefined;
+          : ref.path.includes('/entries/') ? fixture.writes.find((_,index) => entryId(index) === id) : undefined;
         return { data: () => row, exists: () => !!row };
       },
       set: (ref: {path:string}, data: Record<string, unknown>) => {
@@ -54,8 +57,10 @@ vi.mock('firebase/firestore', () => {
         callback({ data: () => ({items:fixture.agendaHabits}) });
       } else if (ref.path.endsWith('/calendar_series')) {
         callback({docs:fixture.calendarSeries.map(({id,...fields})=>({id,data:()=>fields}))});
+      } else if (ref.path.endsWith('/focus_sessions')) {
+        callback({docs:fixture.focusSessions.map((data,id) => ({id:String(id),data:() => ({data,deleted:false})}))});
       } else if (ref.path.includes('/plans/')) {
-        const docs = ref.path.endsWith('/entries') ? fixture.writes.map((data, index) => ({id: String(index), data: () => data})) : [];
+        const docs = ref.path.endsWith('/entries') ? fixture.writes.map((data, index) => ({id: entryId(index), data: () => data})) : [];
         callback({ docs, docChanges: () => [] });
       } else {
         const kind = ref.path.split('/').at(-1)!;
@@ -78,10 +83,12 @@ beforeEach(() => {
   fixture.progress = false;
   fixture.legacyEntries = false;
   fixture.writes = [];
+  fixture.entryIds = [];
   fixture.requests = [];
   fixture.dailyWrites = [];
   fixture.deletedEntries = [];
   fixture.agendaHabits = [];
+  fixture.focusSessions = [];
   fixture.calendarSeries = [];
   fixture.seriesWrites = [];
   localStorage.clear();
@@ -93,6 +100,20 @@ async function click(element: Element) { await act(async () => { element.dispatc
 function nav(label: string) { return [...container.querySelectorAll('nav button')].find(b => b.textContent?.includes(label))!; }
 
 describe('read-only dashboard', () => {
+  it('shows synced Focus on its agenda choice and compares time once in the balance', async () => {
+    fixture.writes = [{ day:today(), activity:'1', title:'', kind:'choice', start:-1, minutes:30, revision:1 }];
+    const linked = { activityKey:'1',activityTitle:'Escribir una página',agendaDay:today(),activityEstimate:'30',
+      activityReserved:'25',actualDurationMs:'300000',startedAtEpoch:'1000',completedAtEpoch:'301000' };
+    fixture.focusSessions = [linked,{...linked,activityReserved:'0',startedAtEpoch:'302000'}];
+    await render();
+    await click(nav('Agenda'));
+    expect(container.textContent).toContain('2 sesiones · 10 min efectivos · 25 min reservados');
+    await click([...container.querySelectorAll('button')].find(button => button.textContent === 'Balance')!);
+    const balance = container.querySelector('section[aria-label="Balance de planificación"]')!;
+    expect(balance.textContent).toContain('30 min estimados · 25 min reservados · 10 min efectivos');
+    await click([...balance.querySelectorAll('button')].find(button => button.textContent === 'Mes')!);
+    expect(balance.textContent).toContain('30 min estimados · 25 min reservados · 10 min efectivos');
+  });
   it('edits master task details through the Android request without changing its calendar blocks', async () => {
     await render();
     await click(nav('Agenda'));
@@ -198,8 +219,54 @@ describe('read-only dashboard', () => {
     expect(target).not.toBe(today());
     expect(fixture.writes[2]).toMatchObject({day:target,activity:'1_0',stepId:'legacy-0',kind:'choice',minutes:35,start:-1});
     expect(fixture.writes[1]).toMatchObject({day:today(),kind:'block',start:540});
-    expect(fixture.deletedEntries.map(path => path.split('/').at(-1))).toEqual(['0']);
+    expect(fixture.writes[3]).toEqual({kind:'removed_choice',day:today(),revision:2});
+    expect(fixture.deletedEntries).toEqual([]);
     expect(fixture.requests).toHaveLength(0);
+  });
+  it('protects a recreated choice when an older editor saves from PC', async () => {
+    fixture.entryIds = [today()+'_1_0'];
+    fixture.writes = [{activity:'1_0',stepId:'legacy-0',day:today(),kind:'choice',title:'',start:-1,minutes:35,revision:1}];
+    await render();
+    await click(nav('Agenda'));
+    await click([...container.querySelectorAll('button')].find(button => button.textContent === '35 min')!);
+    fixture.writes[0] = {...fixture.writes[0],minutes:55,revision:3};
+    await act(async () => {
+      container.querySelector('form[role=dialog]')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+    });
+    expect(container.textContent).toContain('La actividad cambió en otro dispositivo');
+    expect(fixture.writes).toHaveLength(1);
+    expect(fixture.writes[0]).toMatchObject({minutes:55,revision:3});
+  });
+  it('recreates a removed choice with the next revision after reading its removal', async () => {
+    fixture.entryIds = [today()+'_1_0'];
+    fixture.writes = [{day:today(),kind:'removed_choice',revision:2}];
+    await render();
+    await click(nav('Agenda'));
+    expect(container.textContent).toContain('Elige actividades de la lista maestra');
+    const step = container.querySelector('.master-step')!;
+    await click([...step.querySelectorAll('button')].find(button => button.textContent === 'Elegir')!);
+    await act(async () => {
+      container.querySelector('form[role=dialog]')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+    });
+    expect(fixture.writes[1]).toMatchObject({kind:'choice',activity:'1_0',stepId:'legacy-0',revision:3});
+  });
+  it('keeps an earlier offline choice as a conflict when a removal appeared meanwhile', async () => {
+    const connectivity = vi.spyOn(navigator,'onLine','get').mockReturnValue(false);
+    try {
+      await render();
+      await click(nav('Agenda'));
+      const step = container.querySelector('.master-step')!;
+      await click([...step.querySelectorAll('button')].find(button => button.textContent === 'Elegir')!);
+      await act(async () => {
+        container.querySelector('form[role=dialog]')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+      });
+      fixture.entryIds = [today()+'_1_0'];
+      fixture.writes = [{day:today(),kind:'removed_choice',revision:2}];
+      connectivity.mockReturnValue(true);
+      await act(async () => window.dispatchEvent(new Event('online')));
+      expect(container.textContent).toContain('La cuenta tiene otra versión de esta elección');
+      expect(fixture.writes).toEqual([{day:today(),kind:'removed_choice',revision:2}]);
+    } finally { connectivity.mockRestore(); }
   });
   it('saves a review and shows pending habits once', async () => {
     fixture.agendaHabits = [{id:'1',minutes:12},{id:'1',minutes:12}];

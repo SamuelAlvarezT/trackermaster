@@ -40,8 +40,7 @@ export function safeJournal(html: string): string {
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: ['p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'ul', 'ol', 'li', 'blockquote', 'h1', 'h2', 'h3', 'pre', 'code'], ALLOWED_ATTR: [] });
 }
 export function dateDay(date: string): number { return Math.floor(Date.parse(`${date}T00:00:00Z`) / 86400000); }
-export function today(): string {
-  const d = new Date();
+export function today(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 export function displayDay(day: number): string {

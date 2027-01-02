@@ -134,7 +134,7 @@ class BackupCoordinator @Inject constructor(@ApplicationContext private val cont
                 ?: if(File(folder,"database/trackermaster.db").isFile) null else error("Cannot read backup")
             val image=File(folder,"database/trackermaster.db")
             SQLiteDatabase.openDatabase(image.path,null,SQLiteDatabase.OPEN_READWRITE).use { source ->
-                require(source.version in 3..22) { "Unsupported database version" }
+                require(source.version in 3..23) { "Unsupported database version" }
                 SqliteSnapshot.validate(source)
                 source.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null).use { while(it.moveToNext()) Unit }
             }

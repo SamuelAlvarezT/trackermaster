@@ -28,10 +28,12 @@ data class FocusUiState(
     val score: Int = 0,
     val error: Boolean = false,
     val loading: Boolean = true,
+    val selectedActivity: FocusActivity? = null,
 )
 
 sealed interface FocusAction {
     data class HabitSelected(val id: Long?): FocusAction
+    data class ActivitySelected(val activity: FocusActivity): FocusAction
     data class Duration(val minutes: String): FocusAction
     data class Category(val category: FocusCategoryType): FocusAction
     data object Start: FocusAction
@@ -54,7 +56,10 @@ class FocusViewModel @Inject constructor(runtime: FocusProgressRepository, habit
     private val habit=saved.getStateFlow<Long?>("focus_habit",null)
     private val minutes=saved.getStateFlow("focus_minutes","25")
     private val error=MutableStateFlow(false)
-    private val draft=combine(category,habit,minutes,error) { c,h,m,e -> FocusUiState(category=FocusCategoryType.valueOf(c),selectedHabitId=h,minutes=m,error=e) }
+    private val activity=MutableStateFlow<FocusActivity?>(null)
+    private val draft=combine(category,habit,minutes,error,activity) { c,h,m,e,a ->
+        FocusUiState(category=FocusCategoryType.valueOf(c),selectedHabitId=h,minutes=m,error=e,selectedActivity=a)
+    }
     private val history=combine(sessions.observeSessions(),sessions.weeklyFocusScore(),runtime.observeTodaySeconds()) { entries,score,time ->
         Triple(entries,score,time)
     }
@@ -82,11 +87,22 @@ class FocusViewModel @Inject constructor(runtime: FocusProgressRepository, habit
     fun onAction(action: FocusAction) {
         when(action) {
             is FocusAction.HabitSelected -> if (!uiState.value.runtime.active) {
+                activity.value = null
                 saved["focus_habit"]=action.id
                 val selected = uiState.value.habits.firstOrNull { it.id==action.id }
                 if (selected != null && selected.progressType in listOf(ProgressType.TIMER, ProgressType.STOPWATCH)) {
                     val done = uiState.value.todayHabitDurations[selected.id] ?: 0L
                     suggestedFocusMinutes(selected.targetDurationMs, done)?.let { saved["focus_minutes"] = it.toString() }
+                }
+            }
+            is FocusAction.ActivitySelected -> {
+                if (activity.value != action.activity) {
+                    if (!saved.contains("focus_activity_target")) {
+                        saved["focus_minutes"] = action.activity.estimateMinutes.coerceIn(1,720).toString()
+                        saved["focus_activity_target"] = action.activity.key
+                    }
+                    saved["focus_habit"] = null
+                    activity.value = action.activity
                 }
             }
             is FocusAction.Duration -> if (!uiState.value.runtime.active && action.minutes.length<=3 && action.minutes.all(Char::isDigit)) saved["focus_minutes"]=action.minutes
@@ -99,7 +115,8 @@ class FocusViewModel @Inject constructor(runtime: FocusProgressRepository, habit
                     val value=uiState.value
                     when(action) {
                         FocusAction.Start -> minutes.value.toIntOrNull()?.takeIf { it in 1..720 }?.let {
-                            if (!value.runtime.active && value.alarm.activeSessionId == 0L && !value.loading) controller.send(FocusTimerController.START,value.category.name,it,value.selectedHabitId)
+                            if (!value.runtime.active && value.alarm.activeSessionId == 0L && !value.loading)
+                                controller.send(FocusTimerController.START,value.category.name,it,habit.value,activity.value)
                         }
                         FocusAction.Pause -> controller.send(FocusTimerController.PAUSE)
                         FocusAction.Resume -> controller.send(FocusTimerController.RESUME)

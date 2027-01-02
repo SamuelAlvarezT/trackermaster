@@ -43,6 +43,8 @@ data class PlanEntry(
     val localState: PlanLocalState? = null,
     val category: CalendarCategory? = null,
     val flexible: Boolean? = null,
+    val removed: Boolean = false,
+    val baseRevision: Long = 0,
 ) {
     val choice get() = start == -1
     val key get() = if (choice) "${day}_$activity" else id
@@ -75,6 +77,7 @@ data class PlanReview(
     val unavailable: Int,
     val plannedMinutes: Int,
     val pendingMinutes: Int,
+    val overloadMinutes: Int? = null,
 )
 
 private fun DocumentSnapshot.planIds(field: String): List<String> =
@@ -88,6 +91,7 @@ private fun DocumentSnapshot.readReview(): PlanReview? {
         unavailable = (value["unavailable"] as? Number)?.toInt() ?: return null,
         plannedMinutes = (value["plannedMinutes"] as? Number)?.toInt() ?: return null,
         pendingMinutes = (value["pendingMinutes"] as? Number)?.toInt() ?: return null,
+        overloadMinutes = (value["overloadMinutes"] as? Number)?.toInt(),
     )
 }
 
@@ -100,6 +104,29 @@ private fun DocumentSnapshot.planEntry(): PlanEntry? {
         start = start, minutes = minutes, revision = revision, id = id, stepId = getString("stepId"),
         category = getString("category")?.let { CalendarCategory.parse(it) }, flexible = getBoolean("flexible"))
 }
+
+private const val REMOVED_CHOICE = "removed_choice"
+
+private fun DocumentSnapshot.removedChoice(): PlanEntry? {
+    if (getString("kind") != REMOVED_CHOICE) return null
+    val day = getString("day") ?: return null
+    val revision = getLong("revision") ?: return null
+    val activity = id.removePrefix("${day}_")
+    return PlanEntry(day = day, activity = activity, revision = revision, id = id, removed = true)
+}
+
+private fun DocumentSnapshot.choiceBaseRevision(): Long? = when {
+    !exists() -> 0
+    getString("kind") == REMOVED_CHOICE -> getLong("revision")
+    else -> null
+}
+
+internal fun PlanEntry.removalFields() = mapOf(
+    "kind" to REMOVED_CHOICE, "day" to day, "revision" to revision + 1,
+)
+
+internal fun PlanEntry.matchesStoredVersion(kind: String?, storedRevision: Long?): Boolean =
+    storedRevision == revision && kind == (if (choice) "choice" else "block")
 
 private fun PlanEntry.cloudFields(nextRevision: Long, storedStep: String?) = buildMap<String, Any> {
     put("day", day)
@@ -130,6 +157,28 @@ class PlannerRepository @Inject constructor(
 
     private fun seriesCollection() =
         checkNotNull(cloud.plannerEntries().parent).collection("calendar_series")
+
+    private fun reschedulesCollection() =
+        checkNotNull(cloud.plannerEntries().parent).collection("reschedules")
+
+    fun observeReschedules(range: CalendarRange) = callbackFlow<Int> {
+        val registration = reschedulesCollection().whereGreaterThanOrEqualTo("day", range.start.toString())
+            .whereLessThan("day", range.endExclusive.toString()).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) close(error)
+                else if (snapshot != null && !snapshot.metadata.isFromCache) trySend(snapshot.size())
+            }
+        awaitClose { registration.remove() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeReviews(range: CalendarRange) = callbackFlow<List<PlanReview>> {
+        val days = dayDocument(range.start.toString()).parent
+        val registration = days.whereGreaterThanOrEqualTo("day", range.start.toString())
+            .whereLessThan("day", range.endExclusive.toString()).addSnapshotListener { snapshot, error ->
+                if (error != null) close(error)
+                else if (snapshot != null) trySend(snapshot.documents.mapNotNull { it.readReview() })
+            }
+        awaitClose { registration.remove() }
+    }.flowOn(Dispatchers.IO)
 
     fun observeCalendar(range: CalendarRange) = callbackFlow<List<PlanEntry>> {
         val registration = cloud.plannerEntries().whereGreaterThanOrEqualTo("day", range.start.toString())
@@ -246,13 +295,14 @@ class PlannerRepository @Inject constructor(
                 for (choice in choices) {
                     check(choice.day == day.day && choice.choice)
                     val latest = transaction.get(entries.document(choice.key))
-                    check(latest.getLong("revision") == choice.revision)
+                    check(choice.matchesStoredVersion(latest.getString("kind"), latest.getLong("revision")))
                 }
             }
             val summary = review?.let {
                 mapOf("completed" to it.completed, "pending" to it.pending, "unavailable" to it.unavailable,
                     "plannedMinutes" to it.plannedMinutes, "pendingMinutes" to it.pendingMinutes,
-                    "closedAt" to FieldValue.serverTimestamp())
+                    "closedAt" to FieldValue.serverTimestamp()) +
+                    (it.overloadMinutes?.let { minutes -> mapOf("overloadMinutes" to minutes) } ?: emptyMap())
             }
             transaction.set(ref, mapOf(
                 "day" to day.day, "order" to previous.planIds("order"), "important" to previous.planIds("important"),
@@ -270,13 +320,14 @@ class PlannerRepository @Inject constructor(
         val targetRef = entries.document(target.key)
         val oldDayRef = dayDocument(entry.day)
         val newDayRef = dayDocument(target.day)
+        val rescheduleRef = reschedulesCollection().document()
         entries.firestore.runTransaction { transaction ->
             val source = transaction.get(sourceRef)
             val destination = transaction.get(targetRef)
             val oldDay = transaction.get(oldDayRef)
             val newDay = transaction.get(newDayRef)
-            check(source.getLong("revision") == entry.revision && source.getString("kind") == "choice")
-            check(!destination.exists()) { "CHOICE_ALREADY_EXISTS" }
+            check(entry.matchesStoredVersion(source.getString("kind"), source.getLong("revision")))
+            val targetRevision = checkNotNull(destination.choiceBaseRevision()) { "CHOICE_ALREADY_EXISTS" }
             check(oldDay.get("review") == null && newDay.get("review") == null) { "DAY_CLOSED" }
             transaction.set(targetRef, buildMap<String, Any> {
                 put("day", target.day)
@@ -285,10 +336,12 @@ class PlannerRepository @Inject constructor(
                 put("title", "")
                 put("start", -1)
                 put("minutes", entry.minutes)
-                put("revision", 1)
+                put("revision", targetRevision + 1)
                 (source.getString("stepId") ?: entry.stepId)?.let { put("stepId", it) }
             })
-            transaction.delete(sourceRef)
+            transaction.set(sourceRef, entry.removalFields())
+            transaction.set(rescheduleRef, mapOf("day" to entry.day, "destination" to target.day,
+                "activity" to entry.activity, "createdAt" to FieldValue.serverTimestamp()))
             val oldOrder = oldDay.planIds("order")
             val oldImportant = oldDay.planIds("important")
             if (entry.key in oldOrder || entry.key in oldImportant) {
@@ -319,7 +372,8 @@ class PlannerRepository @Inject constructor(
                 if (error != null) {
                     close(error)
                 } else if (snapshot != null) {
-                    trySend(Snapshot(snapshot.documents.mapNotNull { it.planEntry() }, snapshot.metadata.isFromCache))
+                    val dayEntries = snapshot.documents.mapNotNull { it.planEntry() ?: it.removedChoice() }
+                    trySend(Snapshot(dayEntries, snapshot.metadata.isFromCache))
                 }
             }
             awaitClose { registration.remove() }
@@ -327,7 +381,7 @@ class PlannerRepository @Inject constructor(
         emitAll(combine(updates, localChanges) { snapshot, _ ->
             val server = if (snapshot.fromCache) local.read(scope, cache) ?: snapshot.entries
                 else snapshot.entries.also { local.save(scope, cache, it) }
-            val visible = server.associateBy { it.key }.toMutableMap()
+            val visible = server.filterNot { it.removed }.associateBy { it.key }.toMutableMap()
             for (choice in local.read(scope, "outbox").orEmpty().filter { it.day == day.toString() }) {
                 val existing = visible[choice.key]
                 if (existing == null) visible[choice.key] = choice
@@ -345,7 +399,11 @@ class PlannerRepository @Inject constructor(
         outbox.withLock {
             val pending = local.read(scope, "outbox").orEmpty()
             check(pending.none { it.key == entry.key })
-            local.save(scope, "outbox", pending + entry.copy(localState = PlanLocalState.PENDING))
+            val removed = local.read(scope, "day-${entry.day}")?.find { it.removed && it.key == entry.key }
+            local.save(scope, "outbox", pending + entry.copy(
+                localState = PlanLocalState.PENDING,
+                baseRevision = removed?.revision ?: 0,
+            ))
             localChanges.update { it + 1 }
         }
     }
@@ -372,13 +430,15 @@ class PlannerRepository @Inject constructor(
                 withTimeout(5_000) {
                     ref.firestore.runTransaction { transaction ->
                         val existing = transaction.get(ref)
-                        if (existing.exists()) {
+                        val revision = existing.choiceBaseRevision()
+                        if (revision == null) {
                             return@runTransaction existing.getString("kind") == "choice" &&
                                 existing.getString("activity") == pending.activity &&
                                 existing.getLong("minutes") == pending.minutes.toLong() &&
                                 (existing.getString("stepId") == pending.stepId ||
                                     existing.getString("stepId") == null)
                         }
+                        if (revision != pending.baseRevision) return@runTransaction false
                         transaction.set(ref, buildMap<String, Any> {
                             put("day", pending.day)
                             put("activity", pending.activity)
@@ -386,7 +446,7 @@ class PlannerRepository @Inject constructor(
                             put("title", "")
                             put("start", -1)
                             put("minutes", pending.minutes)
-                            put("revision", 1)
+                            put("revision", revision + 1)
                             pending.stepId?.let { put("stepId", it) }
                         })
                         true
@@ -415,8 +475,10 @@ class PlannerRepository @Inject constructor(
         suspend fun write(includeStepId: Boolean) {
             ref.firestore.runTransaction { transaction ->
                 val previous = transaction.get(ref)
-                check((previous.getLong("revision") ?: 0L) == entry.revision)
-                if (remove) transaction.delete(ref)
+                check(if (previous.exists()) entry.matchesStoredVersion(previous.getString("kind"), previous.getLong("revision"))
+                    else !remove && entry.revision == 0L)
+                if (remove && entry.choice) transaction.set(ref, entry.removalFields())
+                else if (remove) transaction.delete(ref)
                 else {
                     val stableId = previous.getString("stepId") ?: entry.stepId?.takeIf { includeStepId }
                     val block = entry.copy(

@@ -33,10 +33,13 @@ import androidx.compose.ui.platform.testTag
 
 @Composable
 fun FocusScreen(vm: FocusViewModel = hiltViewModel(),onStatistics: ()->Unit={}, initialHabitId: Long? = null,
-    confirmStopRequest: Boolean = false, onStopRequestConsumed: () -> Unit = {}) {
+    confirmStopRequest: Boolean = false, onStopRequestConsumed: () -> Unit = {}, initialActivity: FocusActivity? = null) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(initialHabitId, state.loading) {
         if (initialHabitId != null && !state.loading && !state.runtime.active) vm.onAction(FocusAction.HabitSelected(initialHabitId))
+    }
+    LaunchedEffect(initialActivity) {
+        initialActivity?.let { vm.onAction(FocusAction.ActivitySelected(it)) }
     }
     FocusContent(state,vm::onAction,onStatistics,confirmStopRequest,onStopRequestConsumed)
 }
@@ -149,7 +152,13 @@ fun FocusContent(state: FocusUiState,onAction: (FocusAction)->Unit,onStatistics:
             isError=durationInput.text.toIntOrNull()?.let { it !in 1..720 } ?: true,
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),singleLine=true,
             modifier=Modifier.fillMaxWidth().onFocusChanged { durationFocused = it.isFocused }.testTag("focus_duration")) }
-        item { Box(Modifier.fillMaxWidth()) {
+        val linkedActivity = if (runtime.active || alarmActive) state.sessions.firstOrNull { it.id == runtime.sessionId }?.activity
+            else state.selectedActivity
+        if (linkedActivity != null) item {
+            Text(linkedActivity.title, style = MaterialTheme.typography.titleMedium)
+            Text("Agenda del ${linkedActivity.day} · ${linkedActivity.estimateMinutes} min estimados · ${linkedActivity.reservedMinutes} min reservados")
+        }
+        if (linkedActivity == null) item { Box(Modifier.fillMaxWidth()) {
             OutlinedButton(onClick={habitFilter=0;expanded=true},enabled=!runtime.active && !alarmActive && !state.loading,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("focus_habit")) {
                 Text("${stringResource(P8R.string.p8_focus_habit)}: ${habit?.name ?: stringResource(P8R.string.p8_focus_none)}")
             }
@@ -194,7 +203,7 @@ fun FocusContent(state: FocusUiState,onAction: (FocusAction)->Unit,onStatistics:
         if(history.isEmpty()) item { Text(stringResource(P8R.string.p8_focus_empty)) }
         items(history,key={it.id}) { session ->
             Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                Text(session.habitName ?: stringResource(categoryString(session.category)),style=MaterialTheme.typography.titleSmall)
+                Text(session.activity?.title ?: session.habitName ?: stringResource(categoryString(session.category)),style=MaterialTheme.typography.titleSmall)
                 Text("${formatFocusTime(session.actualDurationMs/1000,locale)} · ${session.completedAt?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)).orEmpty()}")
                 Text(stringResource(if(session.completed)P8R.string.p8_focus_done else P8R.string.p8_focus_partial),style=MaterialTheme.typography.labelSmall)
             } }

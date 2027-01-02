@@ -1,7 +1,9 @@
 package com.trackermaster.core.data.sync
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -25,5 +27,29 @@ class PlannerLocalTest {
         reopened.save("users/owner/plans/original/entries", "outbox", listOf(entry.copy(localState = PlanLocalState.CONFLICT)))
         assertEquals(PlanLocalState.CONFLICT,
             PlannerLocal(directory).read("users/owner/plans/original/entries", "outbox")!!.single().localState)
+    }
+
+    @Test fun removedChoiceAndQueuedCreationKeepTheirRevisionsAfterReopening() {
+        val directory = folder.newFolder()
+        val scope = "users/owner/plans/dataset/entries"
+        val removed = PlanEntry(day = "2027-01-04", activity = "7_0", revision = 2, removed = true)
+        val queued = removed.copy(revision = 0, removed = false, baseRevision = removed.revision,
+            localState = PlanLocalState.PENDING)
+        val local = PlannerLocal(directory)
+        local.save(scope, "day-${removed.day}", listOf(removed))
+        local.save(scope, "outbox", listOf(queued))
+
+        val reopened = PlannerLocal(directory)
+        assertEquals(listOf(removed), reopened.read(scope, "day-${removed.day}"))
+        assertEquals(listOf(queued), reopened.read(scope, "outbox"))
+    }
+
+    @Test fun removingAChoiceAdvancesItsRevisionAndInvalidatesTheOldDraft() {
+        val draft = PlanEntry(day = "2027-01-04", activity = "7_0", revision = 1)
+        assertEquals(mapOf("kind" to "removed_choice", "day" to draft.day, "revision" to 2L),
+            draft.removalFields())
+        assertFalse(draft.matchesStoredVersion("removed_choice", 2L))
+        assertFalse(draft.matchesStoredVersion("choice", 3L))
+        assertTrue(draft.copy(revision = 3).matchesStoredVersion("choice", 3L))
     }
 }

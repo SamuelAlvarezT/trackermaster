@@ -48,7 +48,7 @@ import com.trackermaster.core.database.entity.*
         MoneyInvestmentEntity::class,
         MoneyInvestmentEventEntity::class,
     ],
-    version = 22,
+    version = 23,
     exportSchema = true,
 )
 abstract class TrackermasterDatabase : RoomDatabase() {

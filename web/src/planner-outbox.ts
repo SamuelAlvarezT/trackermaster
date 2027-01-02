@@ -4,6 +4,7 @@ export type ChoiceDraft = {
   activity: string;
   minutes: number;
   stepId?: string;
+  baseRevision?: number;
 };
 
 export type PendingChoice = ChoiceDraft & {

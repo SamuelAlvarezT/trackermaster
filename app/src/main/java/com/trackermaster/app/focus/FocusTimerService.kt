@@ -96,8 +96,14 @@ class FocusTimerService : Service() {
                             }
                             if (!previous.active) {
                                 alarmStore.beginStart(previous.sessionId)
+                                val activity = intent.getStringExtra("activity_key")?.let { key ->
+                                    com.trackermaster.core.domain.model.FocusActivity(
+                                        key, "", java.time.LocalDate.parse(checkNotNull(intent.getStringExtra("agenda_day"))),
+                                        intent.getIntExtra("activity_estimate", 0), intent.getIntExtra("activity_reserved", 0),
+                                    )
+                                }
                                 val id = repository.start(FocusCategoryType.valueOf(intent.getStringExtra("category") ?: FocusCategoryType.WORK.name),
-                                    intent.getIntExtra("minutes",25),intent.takeIf { it.hasExtra("habit_id") }?.getLongExtra("habit_id",0))
+                                    intent.getIntExtra("minutes",25),intent.takeIf { it.hasExtra("habit_id") }?.getLongExtra("habit_id",0), activity)
                                 alarmStore.arm(id)
                             }
                         }

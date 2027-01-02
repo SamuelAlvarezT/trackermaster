@@ -7,6 +7,9 @@ import com.trackermaster.core.database.TrackermasterDatabase
 import com.trackermaster.core.database.entity.*
 import com.trackermaster.core.domain.focus.FocusRunStatus
 import com.trackermaster.core.domain.model.FocusCategoryType
+import com.trackermaster.core.domain.model.FocusActivity
+import com.trackermaster.core.domain.model.focusTotals
+import com.trackermaster.core.data.mapper.toDomain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.flow.first
 import org.junit.*
@@ -99,6 +102,30 @@ class FocusProgressRepositoryTest {
         assertEquals(15_200L,db.progressDao().session(id)!!.actualDurationMs)
         assertEquals(15L,repo.observeTodaySeconds().first())
         assertTrue(db.progressDao().observeAllLogs().first().isEmpty())
+    }
+    @Test fun partialRunsKeepTheStableStepAndOnlyCountThePlanOnce() = runTest {
+        val taskId = db.taskDao().insert(TaskEntity(title = "Presentación",
+            subtasksJson = "Ensayo\u001ffalse\u001f\u001fstable-step"))
+        val target = FocusActivity("${taskId}_sstable-step", "", clock.today(), 30, 25)
+        repo.start(FocusCategoryType.STUDY, 25, null, target)
+        clock.advance(360_000)
+        repo.pause()
+        clock.advance(500_000)
+        repo.stop()
+        repo.start(FocusCategoryType.STUDY, 10, null, target.copy(reservedMinutes = 0))
+        clock.advance(600_000)
+        repo.checkpoint()
+        val original = checkNotNull(db.taskDao().taskById(taskId)).toDomain()
+        assertFalse(original.completed)
+        assertFalse(original.subtasks.single().completed)
+        val total = focusTotals(db.focusDao().observeSessions().first().map { it.toDomain() },
+            clock.today(), clock.today().plusDays(1)).single()
+        assertEquals("Presentación · Ensayo", total.activity.title)
+        assertEquals(target.key, total.activity.key)
+        assertEquals(2, total.sessionCount)
+        assertEquals(25, total.activity.reservedMinutes)
+        assertEquals(960_000L, total.effectiveMs)
+        assertEquals(14L, total.remainingMinutes)
     }
     @Test fun midnightSplitsProgressByLocalDate()=runTest {
         val h=habit();val first=clock.today()

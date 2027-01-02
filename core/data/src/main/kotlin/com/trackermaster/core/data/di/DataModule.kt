@@ -40,6 +40,7 @@ object DataModule {
             .addMigrations(com.trackermaster.core.database.READING_MIGRATION)
             .addMigrations(com.trackermaster.core.database.READING_STATE_MIGRATION, com.trackermaster.core.database.HABIT_DETAIL_MIGRATION)
             .addMigrations(com.trackermaster.core.database.TaskPlanningMigration.MIGRATION_21_22)
+            .addMigrations(com.trackermaster.core.database.FocusPlanningMigration.MIGRATION_22_23)
             .addCallback(com.trackermaster.core.database.JournalEventsMigration.callback)
             .addCallback(com.trackermaster.core.database.ProgressHistorySchema.callback)
             .addCallback(com.trackermaster.core.database.CloudSyncSchema.callback)
@@ -60,7 +61,8 @@ object DataModule {
         com.trackermaster.core.database.TaskPlanningMigration.MIGRATION_17_18,
         com.trackermaster.core.database.READING_MIGRATION,
         com.trackermaster.core.database.READING_STATE_MIGRATION, com.trackermaster.core.database.HABIT_DETAIL_MIGRATION,
-        com.trackermaster.core.database.TaskPlanningMigration.MIGRATION_21_22)
+        com.trackermaster.core.database.TaskPlanningMigration.MIGRATION_21_22,
+        com.trackermaster.core.database.FocusPlanningMigration.MIGRATION_22_23)
 
     @Provides fun provideHabitDao(db: TrackermasterDatabase): HabitDao = db.habitDao()
     @Provides fun provideHabitLogDao(db: TrackermasterDatabase): HabitLogDao = db.habitLogDao()

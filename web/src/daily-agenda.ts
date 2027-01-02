@@ -12,6 +12,7 @@ export type DailyReview = {
   unavailable: number;
   plannedMinutes: number;
   pendingMinutes: number;
+  overloadMinutes?: number;
 };
 
 export function reviewChoices(choices: readonly { minutes: number; done?: boolean }[]): DailyReview {

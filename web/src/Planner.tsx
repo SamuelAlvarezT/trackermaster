@@ -7,6 +7,8 @@ import './planner.css';
 import { impactQuadrant, readScore, quadrants, quadrantLabels, type ImpactQuadrant } from './task-impact';
 import { agendaCapacity, orderedChoices, reviewChoices, type DailyPlan } from './daily-agenda';
 import { choiceOutbox, type PendingChoice } from './planner-outbox';
+import { PlanningOverview, useLinkedFocus } from './PlanningOverview';
+import { focusTotals } from './planning-metrics';
 import type { ExternalCalendarBlock, LocalCalendar } from './digital-context/LocalCalendar';
 import { calendarDate as date, calendarFreeSlots, calendarOverlap, calendarRange, calendarCategories,
   moveCalendar, occursOn, repeatLabels, shiftCalendarDay as shift, viewLabels,
@@ -75,6 +77,10 @@ function calendarEntry(entry: Entry, revision: number, stepId = entry.stepId) {
     ...(entry.kind === 'block' && entry.flexible != null ? {flexible:entry.flexible} : {})};
 }
 
+function removedChoice(entry: Pick<Entry, 'day' | 'revision'>) {
+  return { kind: 'removed_choice', day: entry.day, revision: entry.revision + 1 };
+}
+
 function occurrences(series: readonly CalendarSeries[], days: readonly string[]): Entry[] {
   return days.flatMap(day => series.filter(item => occursOn({...item,day:item.block.day},day)).map(item => ({
     ...item.block, id:item.block.id+'@'+day, day, seriesId:item.block.id, occurrenceDay:day,
@@ -130,6 +136,7 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
   const [tasks, setTasks] = useState<Activity[]>([]);
   const [dependencyGraph, setDependencyGraph] = useState(new Map<string, DependencyTask>());
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [removedChoiceRevisions, setRemovedChoiceRevisions] = useState(new Map<string, number>());
   const [dailyPlan, setDailyPlan] = useState<DailyPlan | null>(null);
   const [agendaOutbox, setAgendaOutbox] = useState<PendingChoice[]>([]);
   const flushingChoice = useRef<string | null>(null);
@@ -142,6 +149,8 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
   const [preview, setPreview] = useState<{day:string;blocks:Entry[]} | null>(null);
   const [replan, setReplan] = useState<{entry: Entry; day: string} | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [balanceOpen, setBalanceOpen] = useState(false);
+  const focusSessions = useLinkedFocus(uid,dataset);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
@@ -186,12 +195,14 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
       const ref = doc(database,path,choice.id);
       const write = (stable: boolean) => runTransaction(database!, async tx => {
         const existing = (await tx.get(ref)).data();
-        if (existing) {
+        if (existing && existing.kind !== 'removed_choice') {
           return existing.kind === 'choice' && existing.activity === choice.activity &&
             existing.minutes === choice.minutes && (existing.stepId == null || existing.stepId === choice.stepId);
         }
+        const revision = existing?.revision ?? 0;
+        if (revision !== (choice.baseRevision ?? 0)) return false;
         tx.set(ref, {activity:choice.activity,day:choice.day,title:'',kind:'choice',start:-1,
-          minutes:choice.minutes,revision:1,...(stable && choice.stepId ? {stepId:choice.stepId} : {})});
+          minutes:choice.minutes,revision:revision+1,...(stable && choice.stepId ? {stepId:choice.stepId} : {})});
         return true;
       });
       let applied;
@@ -272,8 +283,19 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
   useEffect(() => {
     if (!database || !dataset) return;
     setEntries([]);
+    setRemovedChoiceRevisions(new Map());
     return onSnapshot(query(collection(database, path), where('day', '>=', from), where('day', '<', to)),
-      result => setEntries(result.docs.map(row => ({ ...row.data(), id: row.id } as Entry))),
+      result => {
+        const visibleEntries: Entry[] = [];
+        const removedRevisions = new Map<string, number>();
+        for (const row of result.docs) {
+          const data = row.data();
+          if (data.kind === 'removed_choice') removedRevisions.set(row.id, data.revision);
+          else visibleEntries.push({ ...data, id: row.id } as Entry);
+        }
+        setEntries(visibleEntries);
+        setRemovedChoiceRevisions(removedRevisions);
+      },
       () => setError('Agenda no disponible. Comprueba la conexión y las reglas de Firebase.'));
   }, [path, from, to, dataset, retry]);
   useEffect(() => {
@@ -364,6 +386,10 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
     busyDayBlocks.map(block => ({...block, activity: activityId(block)})),
     [hours[0], hours[1]],
   );
+  const dayFocus = new Map(focusTotals(focusSessions ?? [],day,shift(day,1)).map(total => [total.key,total]));
+  const priorityActivity = choices.map(choice => ({ choice, task:resolve(choice) })).filter(row => row.task?.done === false);
+  const recommended = (priorityActivity.find(row => important.includes(row.choice.id)) ??
+    priorityActivity.find(row => (row.task?.impact ?? 0) >= 4))?.task?.title;
   const remaining = choices.filter(e => resolve(e)?.done === false).reduce((sum,e) => sum + e.minutes, 0);
   const slots = openSlots(busyDayBlocks,hours[0],hours[1]);
   const chosenIds = new Set(choices.map(choice => resolve(choice)?.id ?? choice.activity));
@@ -463,7 +489,8 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
       const {id, stepId} = entry;
       if (entry.kind === 'choice' && !remove && entry.revision === 0) {
         const outbox = choiceOutbox(localStorage,uid,dataset!);
-        outbox.add({id,day:entry.day,activity:entry.activity,minutes:entry.minutes,stepId});
+        outbox.add({id,day:entry.day,activity:entry.activity,minutes:entry.minutes,stepId,
+          baseRevision:removedChoiceRevisions.get(id) ?? 0});
         setAgendaOutbox(outbox.pending());
         setDraft(null);
         setDay(entry.day);
@@ -476,8 +503,10 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
       const canShare = configuredStep && /^[A-Za-z0-9-]{1,48}$/.test(configuredStep);
       const write = (includeStep: boolean) => runTransaction(database!, async tx => {
         const previous = await tx.get(ref);
-        if ((previous.data()?.revision ?? 0) !== entry.revision) throw Error('conflict');
-        if (remove) tx.delete(ref);
+        const stored = previous.data();
+        if ((stored?.revision ?? 0) !== entry.revision || (stored && stored.kind !== entry.kind)) throw Error('conflict');
+        if (remove && entry.kind === 'choice') tx.set(ref, removedChoice(entry));
+        else if (remove) tx.delete(ref);
         else {
           const stable = previous.data()?.stepId ?? (includeStep && canShare ? configuredStep : undefined);
           const block = {...entry,category:entry.category ?? previous.data()?.category,
@@ -542,10 +571,11 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
         if ((data?.revision ?? 0) !== currentDailyPlan.revision) throw Error('conflict');
         if (!closed) {
           const records = await Promise.all(choices.map(choice => tx.get(doc(database!, path, choice.id))));
-          if (records.some((record,index) => record.data()?.revision !== choices[index].revision)) throw Error('conflict');
+          if (records.some((record,index) => record.data()?.kind !== 'choice' || record.data()?.revision !== choices[index].revision)) throw Error('conflict');
         }
         tx.set(reference, { day, order:data?.order ?? [], important:data?.important ?? [],
-          revision:currentDailyPlan.revision+1, review:closed ? null : {...review,closedAt:serverTimestamp()} });
+          revision:currentDailyPlan.revision+1, review:closed ? null : {...review,closedAt:serverTimestamp(),
+            ...(capacity ? {overloadMinutes:capacity.excess} : {})} });
       });
       setReviewOpen(false);
     } catch {
@@ -562,19 +592,21 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
       const target = doc(database, path, targetId);
       const sourceDay = doc(database, dayPath);
       const destinationDay = doc(database, 'users', uid, 'plans', dataset!, 'days', targetDay);
+      const event = doc(database, 'users', uid, 'plans', dataset!, 'reschedules', crypto.randomUUID());
       await runTransaction(database, async tx => {
         const [current, destination, oldSettings, newSettings] = await Promise.all([
           tx.get(source),tx.get(target),tx.get(sourceDay),tx.get(destinationDay),
         ]);
         if (current.data()?.revision !== entry.revision || current.data()?.kind !== 'choice') throw Error('conflict');
-        if (destination.exists()) throw Error('duplicate');
+        if (destination.exists() && destination.data()?.kind !== 'removed_choice') throw Error('duplicate');
         const oldDay = oldSettings.data();
         const newDay = newSettings.data();
         if (oldDay?.review || newDay?.review) throw Error('closed');
         const stepId = current.data()?.stepId ?? resolve(entry)?.stepId;
         tx.set(target, {day:targetDay, activity:entry.activity, title:'', kind:'choice',
-          start:-1, minutes:entry.minutes, revision:1, ...(stepId ? {stepId} : {})});
-        tx.delete(source);
+          start:-1, minutes:entry.minutes, revision:(destination.data()?.revision ?? 0)+1, ...(stepId ? {stepId} : {})});
+        tx.set(source, removedChoice(entry));
+        tx.set(event,{day:entry.day,destination:targetDay,activity:entry.activity,createdAt:serverTimestamp()});
         const order: string[] = oldDay?.order ?? [];
         const marked: string[] = oldDay?.important ?? [];
         if (order.includes(entry.id) || marked.includes(entry.id)) {
@@ -611,9 +643,12 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
       <div role="group" aria-label="Vistas del calendario">{(Object.keys(viewLabels) as CalendarView[]).map(mode =>
         <button key={mode} aria-pressed={view===mode} onClick={()=>setView(mode)}>{viewLabels[mode]}</button>)}</div>
       {view !== 'month' && <button aria-pressed={timeline} onClick={() => setTimeline(!timeline)}>{timeline ? 'Vista compacta' : 'Vista por horas'}</button>}
+      <button aria-expanded={balanceOpen} onClick={() => setBalanceOpen(!balanceOpen)}>Balance</button>
       <button className="primary" onClick={() => create('block')}>+ Compromiso</button></header>
     {error && !draft && !replan && !reviewOpen && <p role="alert">{error} <button onClick={() => {setError(''); setRetry(retry+1);}}>Reintentar</button></p>}
     {external?.incomplete && <p role="status">Algunos eventos externos tienen zonas horarias sin definir o demasiadas repeticiones.</p>}
+    {balanceOpen && <PlanningOverview key={calendarRange(day,'week').start} uid={uid} dataset={dataset} day={day}
+      sessions={focusSessions} capacity={capacity ?? undefined} priority={recommended}/>}
     {view === 'month' ? <section className="calendar-month" aria-label="Calendario mensual">
       <h2>{date(day).toLocaleDateString('es',{month:'long',year:'numeric',timeZone:'UTC'})}</h2>
       <div className="calendar-grid">
@@ -701,14 +736,20 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
         {closed ? 'Día cerrado · Ver revisión' : 'Revisar y cerrar'}
       </button>}
       {!choices.length && <p>Elige actividades de la lista maestra.</p>}
-      {choices.map((e,index) => <article key={e.id}><strong>{label(e)}</strong>
+      {choices.map((e,index) => {
+        const focused = dayFocus.get(activityId(e));
+        const suggested = focused ? Math.ceil(Math.max(0,focused.estimate*60_000-focused.effectiveMs)/60_000) : 0;
+        return <article key={e.id}><strong>{label(e)}</strong>
         {e.localState ? <>
           <p>{e.localState === 'pending' ? 'Elección pendiente de sincronizar' : 'La cuenta tiene otra versión de esta elección.'}</p>
           <button disabled={busy} onClick={() => discardLocalChoice(e)}>Quitar copia local</button>
         </> : <>
         {resolve(e)?.done && <small>Completada</small>}
         {important.includes(e.id) && <small>Importante</small>}
+        {focused && <p>{focused.runs} sesiones · {Math.floor(focused.effectiveMs/60_000)} min efectivos · {focused.reserved} min reservados</p>}
         <div><button disabled={closed} onClick={() => openDraft(e)}>{e.minutes} min</button>
+        {!closed && suggested > 0 && suggested !== e.minutes && resolve(e)?.done === false &&
+          <button onClick={() => openDraft({...e,minutes:suggested})}>Ajustar restante · {suggested} min</button>}
         <button onClick={() => create('block',resolve(e)?.id ?? e.activity,e.minutes)}>Reservar</button>
         <button disabled={busy || closed} onClick={() => save(e,true)}>Quitar del día</button></div>
         {currentDailyPlan && !closed && <div>
@@ -719,7 +760,8 @@ export function Planner({ uid, dataset, habitNames = {}, externalCalendar }: {
           {resolve(e)?.done !== true && <button disabled={busy} onClick={() => {
             setError('');setReplan({entry:e,day:shift(day,1)});
           }}>Reprogramar</button>}
-        </div>}</>}</article>)}
+        </div>}</>}</article>;
+      })}
     </section><section><h2>Lista maestra</h2>
       <form onSubmit={e => {e.preventDefault(); void request(parent ? 'step' : 'create', parent ?? undefined, capture);}}>
         {parent && <p>Nuevo paso de {parent.title} <button type="button" onClick={() => setParent(null)}>Cancelar</button></p>}

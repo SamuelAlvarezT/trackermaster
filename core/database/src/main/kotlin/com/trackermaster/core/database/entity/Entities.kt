@@ -145,6 +145,11 @@ data class FocusSessionEntity(
     val habitId: Long? = null,
     val habitName: String? = null,
     @ColumnInfo(defaultValue = "0") val actualDurationMs: Long = 0,
+    val activityKey: String? = null,
+    val activityTitle: String? = null,
+    val agendaDay: String? = null,
+    val activityEstimate: Int? = null,
+    val activityReserved: Int? = null,
 )
 
 @Entity(tableName = "journal_entries", indices = [Index("createdAtEpoch")])

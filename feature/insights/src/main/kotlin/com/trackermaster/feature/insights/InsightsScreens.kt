@@ -61,7 +61,8 @@ class InsightsViewModel @Inject constructor(private val repo: LifeRepository,pri
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InsightsScreen(initialTab: Int=0,initialFilter: String="Todas",onBack: ()->Unit={},vm: InsightsViewModel=hiltViewModel(),reviewId: String?=null) {
+fun InsightsScreen(initialTab: Int=0,initialFilter: String="Todas",onBack: ()->Unit={},vm: InsightsViewModel=hiltViewModel(),reviewId: String?=null,
+    planningReview: @Composable () -> Unit = {}) {
     var tab by remember { mutableIntStateOf(initialTab) }
     val error by vm.error.collectAsStateWithLifecycle()
     Scaffold(contentWindowInsets=WindowInsets(0,0,0,0),topBar={ TopAppBar(title={ Text("Estadísticas",maxLines=1) },navigationIcon={ IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Volver") } }) }) { pad ->
@@ -69,7 +70,7 @@ fun InsightsScreen(initialTab: Int=0,initialFilter: String="Todas",onBack: ()->U
             ScrollableTabRow(selectedTabIndex=tab,edgePadding=8.dp) {
                 listOf("Resultados","Objetivos y planes","Revisiones").forEachIndexed { i,title -> Tab(selected=tab==i,onClick={tab=i},text={Text(title)}) }
             }
-            when(tab) { 0 -> Results(vm,initialFilter);1 -> GoalsPanel(vm);else -> ReviewsPanel(vm,reviewId) }
+            when(tab) { 0 -> Results(vm,initialFilter);1 -> GoalsPanel(vm);else -> ReviewsPanel(vm,reviewId,planningReview) }
         }
     }
     error?.let { AlertDialog(onDismissRequest={vm.error.value=null},title={Text("Aviso")},text={Text(it)},confirmButton={TextButton({vm.error.value=null}) {Text("Cerrar")}}) }
@@ -240,7 +241,7 @@ private fun DailyChart(title: String,span: DateSpan,values: Map<LocalDate,Double
 }
 
 @Composable
-private fun ReviewsPanel(vm: InsightsViewModel, reviewId: String?) {
+private fun ReviewsPanel(vm: InsightsViewModel, reviewId: String?, planningReview: @Composable () -> Unit) {
     val records by vm.reviews.collectAsStateWithLifecycle();val busy by vm.working.collectAsStateWithLifecycle()
     val hideMoney by vm.hideMoney.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf<ReviewRecord?>(null) }
@@ -262,6 +263,7 @@ private fun ReviewsPanel(vm: InsightsViewModel, reviewId: String?) {
     LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item {
             PeriodSelector(vm)
+            planningReview()
             Text("Gemini prepara la revisión de los últimos siete días el domingo o en la siguiente apertura.")
             if (!notificationsAllowed && android.os.Build.VERSION.SDK_INT >= 33) {
                 TextButton({ notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Activar aviso semanal") }

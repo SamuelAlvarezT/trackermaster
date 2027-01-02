@@ -12,6 +12,22 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class) @Config(sdk=[28])
 class PlanningMigrationTest {
     @get:Rule val helper=MigrationTestHelper(InstrumentationRegistry.getInstrumentation(),TrackermasterDatabase::class.java,emptyList(),FrameworkSQLiteOpenHelperFactory())
+    @Test fun focusPlanningMigrationPreservesHistoricalSessions() {
+        helper.createDatabase("focus-planning-23", 22).apply {
+            execSQL("""INSERT INTO focus_sessions(id,category,plannedMinutes,actualSeconds,actualDurationMs,
+                completed,completedAtEpoch,habitId,habitName) VALUES(1,'STUDY',25,600,600000,0,123,7,'Lectura')""")
+            close()
+        }
+        helper.runMigrationsAndValidate("focus-planning-23", 23, true, FocusPlanningMigration.MIGRATION_22_23).use { db ->
+            db.query("SELECT actualDurationMs,habitId,habitName,activityKey,agendaDay FROM focus_sessions WHERE id=1").use { row ->
+                assertTrue(row.moveToFirst())
+                assertEquals(600000L, row.getLong(0))
+                assertEquals(7L, row.getLong(1))
+                assertEquals("Lectura", row.getString(2))
+                assertTrue(row.isNull(3) && row.isNull(4))
+            }
+        }
+    }
     @Test fun taskPlanningMigrationPreservesExistingTaskAndStepIdentifiers() {
         val legacy = "Guion\u001ftrue\u001eEnsayo\u001ffalse\u001fai\u001fexisting-id"
         helper.createDatabase("task-planning-22", 21).apply {
